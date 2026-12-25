@@ -315,19 +315,6 @@ export function Landing() {
               </em>
               Rel
             </h1>
-            <div
-              className="mx-auto mt-5 h-px w-14"
-              style={{ background: 'color-mix(in srgb, var(--primary) 60%, transparent)' }}
-            />
-            <p className="mt-5 text-[17px] tracking-[0.3em]" style={{ color: 'var(--on-surface-variant)' }}>
-              把二次元立绘融入真实照片
-            </p>
-            <p
-              className="mx-auto mt-3 max-w-xl text-[13.5px] leading-6"
-              style={{ color: 'color-mix(in srgb, var(--on-surface-variant) 75%, transparent)' }}
-            >
-              上传一张背景照片和一张透明背景的立绘，在浏览器本地完成光照、颜色与景深的融合。图片不会上传到任何服务器。
-            </p>
           </div>
         </div>
 

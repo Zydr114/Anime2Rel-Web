@@ -11,14 +11,14 @@ import { Segmented } from '@/ui/Segmented'
 import { SelectField } from '@/ui/SelectField'
 
 const MODEL_LABELS: Record<ModelId, string> = {
-  'moge-2-vits-normal': 'MoGe-2 ViT-S Normal（推荐 · 米制深度+法线+FOV）',
+  'moge-2-vits-normal': 'MoGe-2 ViT-S Normal（深度 / 法线 / FOV）',
   'depth-anything-v2-metric-indoor-small': 'Depth Anything V2 Metric · 室内',
   'depth-anything-v2-metric-outdoor-small': 'Depth Anything V2 Metric · 室外',
-  'depth-anything-v2-small': 'Depth Anything V2 Small（轻量相对深度）',
+  'depth-anything-v2-small': 'Depth Anything V2 Small（相对深度）',
 }
 
 const SOURCE_LABELS: Record<ModelSource, string> = {
-  modelscope: 'ModelScope 魔搭（默认 · 国内推荐）',
+  modelscope: 'ModelScope 魔搭',
   hf: 'Hugging Face',
   self: '本站自托管',
 }
@@ -29,8 +29,8 @@ const MODE_OPTIONS: readonly { value: ColorMode; label: string }[] = [
 ]
 
 const THEME_OPTIONS: readonly { value: ThemePreset; label: string }[] = [
-  { value: 'champagne-film', label: '原版暖灰 · 香槟金（默认）' },
-  { value: 'studio-neutral', label: '中性暗灰工作室' },
+  { value: 'champagne-film', label: '暖灰 · 香槟金' },
+  { value: 'studio-neutral', label: '中性暗灰' },
   { value: 'photo-dynamic', label: '从当前背景动态取色' },
   { value: 'sky-teal', label: '晴空青蓝' },
 ]
@@ -172,7 +172,7 @@ export function SettingsPanel() {
         </div>
       </SectionCard>
 
-      <SectionCard title="帮助、许可与关于">
+      <SectionCard title="关于与许可">
         <div className="flex items-center justify-between text-[13px]">
           <span style={{ color: 'var(--on-surface)' }}>Anime2Rel</span>
           <span className="mono text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>

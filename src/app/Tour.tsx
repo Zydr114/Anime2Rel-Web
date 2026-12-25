@@ -34,31 +34,31 @@ const MARGIN = 16
 const RECHECK_MS = 300
 
 const WORKFLOW_OVERVIEW = [
-  { name: '场景与相机标定', tag: '场景', text: 'MoGe-2 自动估计米制深度、法线与视场角；可用地平线、消失点与参考标尺微调。' },
-  { name: '空间摆放与变形', tag: '摆放', text: '按真实米制距离与身高放置立绘，支持透视四角、网格变形、接地点与前景遮挡。' },
-  { name: '光照与背景融合', tag: '融合', text: '自动分析场景光源，支持太阳/点光源重光照、软阴影、退光取代与色彩匹配。' },
-  { name: '后期调色与导出', tag: '后期', text: '物理 f-stop 景深、大气雾、Oklch 色盘、曲线与 3D LUT，一键导出原分辨率成品。' },
+  { name: '场景与相机标定', tag: '场景', text: '自动估计深度、法线与视场角，可通过地平线、消失点与参考标尺微调。' },
+  { name: '空间摆放与变形', tag: '摆放', text: '调整立绘距离、身高、透视/网格变形、接地点与前景遮挡。' },
+  { name: '光照与融合', tag: '融合', text: '分析场景光源，调整方向光/点光源、背景重光照、阴影与色彩匹配。' },
+  { name: '后期调色与导出', tag: '后期', text: '调整景深、雾效、后期特效、色轮、曲线与 LUT，并按原分辨率导出。' },
 ] as const
 
 const NAV_SUMMARY = [
-  { name: '场景', text: '更换素材、查看深度，以及自动/手动相机透视标定（场景页下会自动隐藏立绘以便校验）。' },
-  { name: '摆放', text: '调整空间位置、身高、透视/网格变形、接地点与前景遮挡。' },
-  { name: '融合', text: '编辑太阳与点光源、背景重光照、阴影、接触阴影与色彩融合。' },
-  { name: '后期', text: '分为「后处理」与「调色」双页签，覆盖景深、光效、色盘、曲线与 LUT。' },
-  { name: '设置', text: '切换主题配色、深度模型与推理后端，查阅开源许可或重看本引导。' },
+  { name: '场景', text: '管理素材、查看深度与标定相机透视（此页自动隐藏立绘以便校验）。' },
+  { name: '摆放', text: '调整空间位置、缩放、透视/网格变形、接地点与前景遮挡。' },
+  { name: '融合', text: '编辑光源、背景重光照、阴影、法线与色彩匹配。' },
+  { name: '后期', text: '包含「后处理」与「调色」页签，提供景深、特效、色轮、曲线与 LUT。' },
+  { name: '设置', text: '切换主题、深度模型与推理后端，查看开源许可或重开本引导。' },
 ] as const
 
 const PAGES: readonly TourPage[] = [
   {
     id: 'welcome',
-    title: '欢迎来到 Anime2Rel',
+    title: '功能概览',
     side: 'center',
     radius: 0,
     widthRem: 31,
     body: () => (
       <>
         <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
-          所有深度推理与 GPU 渲染均在你的浏览器本地完成，图片不会上传到任何服务器。推荐按以下思路完成一次溶图，也可以随时在各分区间自由跳转：
+          所有深度推理与 GPU 渲染均在浏览器本地完成，图片不会上传到服务器。各分区可随时切换：
         </p>
         <ol className="m-0 flex list-none flex-col gap-2.5 p-0">
           {WORKFLOW_OVERVIEW.map((step, i) => (
@@ -99,7 +99,7 @@ const PAGES: readonly TourPage[] = [
   },
   {
     id: 'nav',
-    title: '左侧自由导航轨',
+    title: '左侧导航栏',
     selector: '[data-tour="nav"]',
     side: 'right',
     radius: 18,
@@ -107,7 +107,7 @@ const PAGES: readonly TourPage[] = [
     body: () => (
       <>
         <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
-          五个分区无强制顺序锁定，可随时切换；点击顶部动态 Logo 会自动保存并返回起始页：
+          各分区无顺序限制，可随时切换；点击顶部 Logo 自动保存并返回起始页：
         </p>
         <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-[12.5px] leading-5">
           {NAV_SUMMARY.map((item) => (
@@ -127,7 +127,7 @@ const PAGES: readonly TourPage[] = [
   },
   {
     id: 'stage',
-    title: '沉浸画布与专属交互',
+    title: '画布交互',
     selector: '[data-tour="stage"]',
     side: 'center',
     radius: 22,
@@ -135,17 +135,17 @@ const PAGES: readonly TourPage[] = [
     body: () => (
       <>
         <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
-          滚轮缩放画面，按住空格键或鼠标中键拖动平移；切换到 3D 视图后可自由旋转俯仰观察真实米制空间。
+          滚轮缩放画面，按住空格或鼠标中键拖动平移；3D 视图下可拖动旋转查看空间布局。
         </p>
         <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
-          画布控件按分区严格隔离：场景页显示地平线 / 消失点 / 透视网格与参考方盒，摆放页显示立绘与变形手柄，融合页显示以相机为基准的点光源拖动手柄。
+          画布控件按当前分区隔离：场景页显示标定辅助线，摆放页显示立绘与变形手柄，融合页显示光源手柄。
         </p>
       </>
     ),
   },
   {
     id: 'dock',
-    title: '底部 Dock 工具栏',
+    title: '底部工具栏',
     selector: '[data-tour="dock"]',
     side: 'top',
     radius: 999,
@@ -153,17 +153,17 @@ const PAGES: readonly TourPage[] = [
     body: () => (
       <>
         <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
-          集成缩放适配、撤销/重做（<kbd className="mono">Ctrl+Z</kbd> / <kbd className="mono">Ctrl+Shift+Z</kbd>）、按住对比原图（快捷键 <kbd className="mono">\</kbd>），以及合成 / 深度 / 法线 / 天空 / 3D 多视图切换。
+          提供缩放适配、撤销/重做（<kbd className="mono">Ctrl+Z</kbd> / <kbd className="mono">Ctrl+Shift+Z</kbd>）、按住对比原图（<kbd className="mono">\</kbd>），以及合成 / 深度 / 法线 / 天空 / 3D 视图切换。
         </p>
         <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
-          模型下载、深度推理与自动光源分析的进度也会实时展示在这里。
+          模型下载、深度推理与光源分析进度会实时显示在此处。
         </p>
       </>
     ),
   },
   {
     id: 'inspector',
-    title: '检查器与原分辨率导出',
+    title: '参数面板与导出',
     selector: '[data-tour="inspector"]',
     side: 'left',
     radius: 18,
@@ -171,30 +171,25 @@ const PAGES: readonly TourPage[] = [
     body: () => (
       <>
         <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
-          右侧检查器实时展示当前分区的所有参数与立绘物理身高；右上角支持 <kbd className="mono">Ctrl+S</kbd> / <kbd className="mono">Ctrl+O</kbd> 读写 <span className="mono">.a2r</span> 工程并自动本地保存。
+          右侧面板展示当前分区参数与立绘身高；支持 <kbd className="mono">Ctrl+S</kbd> / <kbd className="mono">Ctrl+O</kbd> 读写 <span className="mono">.a2r</span> 工程并自动本地保存。
         </p>
         <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
-          调整完成后，随时点击右下角金色按钮即可按背景原分辨率导出成品图。
+          点击右下角按钮可按背景原分辨率导出图像。
         </p>
       </>
     ),
   },
   {
     id: 'settings',
-    title: '系统设置与开源许可',
+    title: '设置与许可',
     selector: '[data-tour="settings-nav"]',
     side: 'right',
     radius: 14,
     widthRem: 23,
     body: () => (
-      <>
-        <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
-          在「设置」中可以切换深浅主题与动态取色、选择深度模型和 WebGPU / WASM 后端，也可以查看 GPL-3.0 许可证与第三方依赖声明，或随时重新打开本新手引导。
-        </p>
-        <p className="m-0 font-medium" style={{ color: 'var(--primary)' }}>
-          准备好了吗？先在「场景」核对相机标定，再去「摆放」和「融合」发挥创意吧！
-        </p>
-      </>
+      <p className="m-0" style={{ color: 'var(--on-surface-variant)' }}>
+        在「设置」中可切换主题配色、深度模型与 WebGPU / WASM 后端，查看 GPL-3.0 许可证与第三方依赖声明，或重新打开本引导。
+      </p>
     ),
   },
 ]
@@ -374,7 +369,7 @@ function TourOverlay() {
               </Button>
             )}
             <Button variant="filled" size="sm" onPress={() => go(index + 1)}>
-              {last ? '开始创作' : '下一步'}
+              {last ? '完成' : '下一步'}
             </Button>
           </div>
         </footer>

@@ -346,7 +346,7 @@ export function ScenePanel() {
         {doc.scene.calibrationMethod === 'auto' && (
           <div className="flex gap-2">
             <Button variant="filled" size="sm" className="flex-1" isDisabled={!bgDepth} onPress={() => void handleAutoCalibrate()}>
-              自动标定（EXIF + MoGe-2）
+              自动标定
             </Button>
             <Button variant="outlined" size="sm" onPress={() => patchScene({ pitch: 0, roll: 0, yaw: 0, poseAuto: false })}>
               水平归零
@@ -552,7 +552,7 @@ export function ScenePanel() {
       </SectionCard>
 
       {/* 工程文件 */}
-      <SectionCard title="工程文件（.a2r v2）">
+      <SectionCard title="工程文件">
         <div className="grid grid-cols-2 gap-2">
           <Button variant="tonal" size="sm" isDisabled={!bg} onPress={() => void saveProjectFile()}>
             保存 .a2r 工程

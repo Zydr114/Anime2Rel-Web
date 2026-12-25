@@ -272,7 +272,7 @@ export function FusionPanel() {
 
       {/* 立绘 + 背景同步重光照 */}
       <SectionCard
-        title="同步重光照（立绘 + 背景）"
+        title="同步重光照"
         trailing={<span className="md-chip primary">MoGe-2 法线</span>}
       >
         <SwitchRow
@@ -482,7 +482,7 @@ export function FusionPanel() {
       </SectionCard>
 
       {/* 阴影与接地 */}
-      <SectionCard title="阴影与接地交互">
+      <SectionCard title="阴影与接地">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13.5px]" style={{ color: 'var(--on-surface-variant)' }}>
             投影方式

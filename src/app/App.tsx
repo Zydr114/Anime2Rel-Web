@@ -33,12 +33,12 @@ import { Tour } from './Tour'
 
 const NAV_ORDER: readonly WorkbenchPane[] = ['scene', 'place', 'fusion', 'post', 'settings']
 
-const PANE_META: Record<WorkbenchPane, { title: string; subtitle: string }> = {
-  scene: { title: '场景与素材', subtitle: '背景与立绘素材 · MoGe-2 深度与自动/手动相机标定' },
-  place: { title: '空间摆放', subtitle: '物理米制距离与身高 · 透视/网格变形、接地点与前景遮挡' },
-  fusion: { title: '光照与融合', subtitle: '太阳/点光源 · 退光取代式背景重光照、阴影与法线' },
-  post: { title: '后期与调色', subtitle: '物理 f-stop 景深与光学后处理 · Oklch 色盘、曲线与 LUT' },
-  settings: { title: '系统设置', subtitle: '原版香槟金与动态配色 · 深度模型与推理后端配置' },
+const PANE_TITLE: Record<WorkbenchPane, string> = {
+  scene: '场景与素材',
+  place: '空间摆放',
+  fusion: '光照与融合',
+  post: '后期与调色',
+  settings: '系统设置',
 }
 
 function formatClock(ts: number | null): string {
@@ -161,7 +161,6 @@ export function App() {
         )
       : null
 
-  const meta = PANE_META[pane]
   const activeNavIdx = Math.max(0, NAV_ORDER.indexOf(pane))
 
   const handleReturnHome = () => {
@@ -177,7 +176,7 @@ export function App() {
           type="button"
           onClick={handleReturnHome}
           className="md-rail-logo"
-          title="Anime2Rel · 点击返回起始页（自动保存当前进度）"
+          title="返回起始页（自动保存当前进度）"
         >
           <HeroMark className="w-full h-full" idPrefix="rail-hero" />
         </button>
@@ -404,17 +403,12 @@ export function App() {
       <div data-tour="inspector" className="w-[368px] shrink-0 flex flex-col gap-3 min-h-0">
         <aside className="md-card flex-1 min-h-0 flex flex-col overflow-hidden">
           <header
-            className="px-5 pt-4 pb-3 flex items-start justify-between gap-3 border-b"
+            className="px-5 py-3.5 flex items-center justify-between gap-3 border-b"
             style={{ borderColor: 'color-mix(in srgb, var(--outline-variant) 55%, transparent)' }}
           >
-            <div className="min-w-0">
-              <h2 className="text-[20px] font-semibold tracking-tight leading-snug m-0 truncate">{meta.title}</h2>
-              <p className="text-[12.5px] mt-1 m-0 truncate" style={{ color: 'var(--on-surface-variant)' }}>
-                {meta.subtitle}
-              </p>
-            </div>
+            <h2 className="text-[19px] font-semibold tracking-tight leading-snug m-0 truncate">{PANE_TITLE[pane]}</h2>
             {charHeightM !== null && (
-              <span className="md-chip accent mono shrink-0 mt-0.5">身高 {charHeightM.toFixed(2)} m</span>
+              <span className="md-chip accent mono shrink-0">身高 {charHeightM.toFixed(2)} m</span>
             )}
           </header>
 

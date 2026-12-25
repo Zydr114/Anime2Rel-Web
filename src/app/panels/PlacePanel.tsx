@@ -127,14 +127,14 @@ export function PlacePanel() {
 
         {(placeTool === 'perspective' || placeTool === 'mesh') && !isIdentityWarp(doc.charWarp) && (
           <Button variant="text" size="sm" onPress={() => setCharWarp(IDENTITY_WARP)}>
-            重置全部变形（透视 + 网格）
+            重置全部变形
           </Button>
         )}
       </SectionCard>
 
       {/* 立绘物理位置 */}
       <SectionCard
-        title="立绘物理空间（米制）"
+        title="立绘物理空间"
         trailing={
           doc.character && (
             <span className="md-chip mono">

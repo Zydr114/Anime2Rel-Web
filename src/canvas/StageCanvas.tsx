@@ -652,9 +652,9 @@ export function StageCanvas() {
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 p-8 text-center pointer-events-auto">
           <HeroMark className="w-60 max-w-[65vw] drop-shadow-2xl" idPrefix="stage-hero" />
           <div className="space-y-1.5 max-w-md">
-            <h1 className="text-2xl font-semibold tracking-tight">Anime2Real</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">Anime2Rel</h1>
             <p className="text-[14px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-              拖入背景照片与透明立绘即可开始 · MoGe-2 自动恢复真实米制深度、法线与视场角，无需强制手拉地板。
+              拖入或选择背景照片与透明立绘
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">

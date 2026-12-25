@@ -43,7 +43,7 @@ import { SliderField } from '@/ui/SliderField'
 import { SwitchRow } from '@/ui/SwitchRow'
 
 const SUB_TABS: readonly { value: PostSubTab; label: string }[] = [
-  { value: 'lens', label: '后处理（镜头）' },
+  { value: 'lens', label: '后处理' },
   { value: 'grade', label: '调色' },
 ]
 
@@ -159,7 +159,7 @@ function LensPostTab() {
   return (
     <div className="space-y-3">
       <SectionCard
-        title="物理薄透镜景深"
+        title="景深"
         trailing={<span className="md-chip mono">f/{doc.focus.dof.fStop.toFixed(1)}</span>}
       >
         <SwitchRow
@@ -213,7 +213,7 @@ function LensPostTab() {
         </div>
       </SectionCard>
 
-      <SectionCard title="米制雾效与空气尘埃">
+      <SectionCard title="雾效与尘埃">
         <SliderField
           label="雾效浓度"
           value={doc.atmosphere.fog.density}
@@ -277,7 +277,7 @@ function LensPostTab() {
       </SectionCard>
 
       <SectionCard
-        title="光学后期特效"
+        title="后期特效"
         trailing={
           <Button variant="text" size="sm" onPress={() => patchPost({ ...DEFAULT_POST })}>
             复位后期
@@ -511,7 +511,7 @@ function StyleGradeSubTab() {
 
       {/* 分离色调色盘 */}
       <SectionCard
-        title="分离色调色盘"
+        title="分离色调"
         trailing={
           <Button
             variant="text"
@@ -589,7 +589,7 @@ function StyleGradeSubTab() {
 
       {/* 3D LUT（.cube） */}
       <SectionCard
-        title="3D LUT（.cube）"
+        title="3D LUT"
         trailing={
           creative.lut && (
             <Button variant="text" size="sm" onPress={() => patchGradeCreative({ lut: null })}>
@@ -638,7 +638,7 @@ function StyleGradeSubTab() {
 
       {/* 创意混色层 */}
       <SectionCard
-        title="创意混色层"
+        title="混色层"
         trailing={
           <Button
             variant="text"
@@ -652,7 +652,7 @@ function StyleGradeSubTab() {
       >
         {creative.layers.length === 0 ? (
           <p className="text-[12.5px] m-0" style={{ color: 'var(--on-surface-variant)' }}>
-            支持叠加纯色或暗-亮渐变映射，配合 16 种混合模式与亮度蒙版快速塑造电影氛围。
+            支持叠加纯色或渐变映射，配合混合模式与亮度蒙版调节色调。
           </p>
         ) : (
           <div className="space-y-2.5">
@@ -826,7 +826,7 @@ function BasicGradeSubTab({ level, setLevel }: { level: GradeLevel; setLevel: (l
   return (
     <div className="space-y-3">
       <SectionCard
-        title="三级基础调色"
+        title="基础调色"
         trailing={
           <Button variant="text" size="sm" onPress={() => patchGradeLevel(level, { ...DEFAULT_ADJUST })}>
             复位此层
@@ -989,7 +989,7 @@ function CurvesHslSubTab({ level, setLevel }: { level: GradeLevel; setLevel: (l:
       <Segmented value={level} options={GRADE_LEVEL_OPTIONS} onChange={setLevel} className="w-full justify-between" />
 
       <SectionCard
-        title="影调与通道曲线"
+        title="曲线"
         trailing={
           !isIdentityCurve(curves[channel]) && (
             <Button
@@ -1017,7 +1017,7 @@ function CurvesHslSubTab({ level, setLevel }: { level: GradeLevel; setLevel: (l:
       </SectionCard>
 
       <SectionCard
-        title="HSL 八色相分区"
+        title="HSL"
         trailing={
           <Button
             variant="text"
