@@ -5,6 +5,10 @@
  *    3D LUT (.cube) 导入、创意混色层、单调样条曲线编辑器与 8 色相段 HSL。
  */
 import { useRef, useState } from 'react'
+import { linearToHex } from '@/algo/color'
+import { lightName } from '@/app/lightName'
+import { DUST_FAR_RANGE, DUST_NEAR_RANGE, DUST_SEED_RANGE, FOG_START_RANGE, NOISE_SIZE_RANGE } from '@/atmosphere/model'
+import { currentAutoFogColor } from '@/atmosphere/service'
 import { focusMeters } from '@/focus/params'
 import { focusInputs } from '@/focus/service'
 import { hueSwatch } from '@/grade/creative'
@@ -29,13 +33,14 @@ import {
   type ToneKey,
   type WheelKey,
 } from '@/grade/model'
-import { DEFAULT_POST, type ToneMapping } from '@/grade/post'
-import { useDepth } from '@/state/depth'
+import { DEFAULT_POST, raysLight, type ToneMapping } from '@/grade/post'
+import { getDepthResult, useDepth } from '@/state/depth'
 import { useApp } from '@/state/store'
 import { useUI, type GradeSubTab, type PostSubTab } from '@/state/ui'
 import { Button } from '@/ui/Button'
 import { ColorWheel } from '@/ui/ColorWheel'
 import { CurveEditor } from '@/ui/CurveEditor'
+import { Disclosure } from '@/ui/Disclosure'
 import { SectionCard } from '@/ui/SectionCard'
 import { Segmented } from '@/ui/Segmented'
 import { SelectField } from '@/ui/SelectField'
@@ -82,6 +87,13 @@ const TONE_MAP_OPTIONS: readonly { value: ToneMapping; label: string }[] = [
   { value: 'agx', label: 'AgX 胶片' },
   { value: 'neutral', label: '中性映射' },
 ]
+
+const HALFTONE_MODE_OPTIONS = [
+  { value: 'mono', label: '黑白网点' },
+  { value: 'color', label: '彩色 CMYK' },
+] as const
+
+const AUTO_LIGHT = '__auto__'
 
 const CHANNEL_OPTIONS: readonly { value: CurveChannel; label: string }[] = [
   { value: 'master', label: '主曲线' },
@@ -150,21 +162,59 @@ function LensPostTab() {
   const patchDof = useApp((s) => s.patchDof)
   const patchAtmosphere = useApp((s) => s.patchAtmosphere)
   const patchPost = useApp((s) => s.patchPost)
+  const patchPostSection = useApp((s) => s.patchPostSection)
   useDepth((s) => s.resultsVersion)
 
   const pickFocusMode = useUI((s) => s.pickFocusMode)
   const setPickFocusMode = useUI((s) => s.setPickFocusMode)
+  const viewMode = useUI((s) => s.viewMode)
+  const setViewMode = useUI((s) => s.setViewMode)
+
   const currentFocusM = doc.background ? focusMeters(focusInputs(doc)) : 1.5
+  const hasBgDepth = !!getDepthResult(doc.background?.id)
+  const targetLabel = !doc.focus.target
+    ? '自动锁定立绘'
+    : doc.focus.target.kind === 'character'
+      ? '立绘上点选'
+      : doc.focus.target.kind === 'background'
+        ? '背景上点选'
+        : '手动米制距离'
+
+  const fog = doc.atmosphere.fog
+  const dust = doc.atmosphere.dust
+  const post = doc.post
+  const hasEnabledLights = doc.lighting.lights.some((l) => l.enabled && l.intensity > 0)
+
+  const autoRays = doc.background ? raysLight(doc.lighting, null, doc.background, doc.scene.fovDeg) : null
+  const usedRays = doc.background ? raysLight(doc.lighting, post.rays.light, doc.background, doc.scene.fovDeg) : null
+  const raysLightOptions = [
+    {
+      value: AUTO_LIGHT,
+      label: autoRays ? `自动（${lightName(doc.lighting.lights, autoRays.light)}）` : '自动选择光源',
+    },
+    ...doc.lighting.lights.map((l) => ({ value: l.id, label: lightName(doc.lighting.lights, l) })),
+  ]
+  const selectedRaysLight =
+    post.rays.light !== null && doc.lighting.lights.some((l) => l.id === post.rays.light) ? post.rays.light : AUTO_LIGHT
+
+  const handleToggleAutoFogColor = (auto: boolean) => {
+    if (auto) {
+      patchAtmosphere('fog', { color: null })
+      return
+    }
+    const autoCol = currentAutoFogColor(doc)
+    patchAtmosphere('fog', { color: autoCol ? linearToHex(autoCol) : '#b3b3b3' })
+  }
 
   return (
     <div className="space-y-3">
       <SectionCard
-        title="景深"
+        title="景深与对焦"
         trailing={<span className="md-chip mono">f/{doc.focus.dof.fStop.toFixed(1)}</span>}
       >
         <SwitchRow
           label="开启景深虚化"
-          description={`当前对焦距离：${currentFocusM.toFixed(2)} m`}
+          description={`${targetLabel} · ${currentFocusM.toFixed(2)} m`}
           checked={doc.focus.dof.enabled}
           onChange={(enabled) => patchDof({ enabled })}
         />
@@ -189,6 +239,20 @@ function LensPostTab() {
           onChange={(v) => patchDof({ blades: Number(v) })}
         />
 
+        {doc.focus.dof.blades > 0 && (
+          <SliderField
+            label="散景多边形旋转"
+            value={(doc.focus.dof.rotation * 180) / Math.PI}
+            min={0}
+            max={180}
+            step={1}
+            defaultValue={0}
+            disabled={!doc.focus.dof.enabled}
+            format={(v) => `${Math.round(v)}°`}
+            onChange={(deg) => patchDof({ rotation: (deg * Math.PI) / 180 })}
+          />
+        )}
+
         <div className="flex gap-2">
           <Button
             variant={pickFocusMode ? 'filled' : 'tonal'}
@@ -211,12 +275,20 @@ function LensPostTab() {
             锁定立绘
           </Button>
         </div>
+
+        <SwitchRow
+          label="对焦调试视图"
+          description="直观查看清晰范围与前后景离焦分布"
+          checked={viewMode === 'focus'}
+          disabled={!doc.background}
+          onChange={(on) => setViewMode(on ? 'focus' : 'composite')}
+        />
       </SectionCard>
 
       <SectionCard title="雾效与尘埃">
         <SliderField
           label="雾效浓度"
-          value={doc.atmosphere.fog.density}
+          value={fog.density}
           min={0}
           max={1}
           step={0.01}
@@ -226,54 +298,161 @@ function LensPostTab() {
         />
         <SliderField
           label="起雾距离（米）"
-          value={doc.atmosphere.fog.start}
-          min={0}
-          max={30}
-          step={0.1}
+          value={fog.start}
+          min={FOG_START_RANGE[0]}
+          max={FOG_START_RANGE[1]}
+          step={0.5}
           defaultValue={0}
-          disabled={doc.atmosphere.fog.density <= 0}
+          disabled={fog.density <= 0}
           format={(v) => `${v.toFixed(1)} m`}
           onChange={(start) => patchAtmosphere('fog', { start })}
         />
         <SliderField
           label="雾高度衰减"
-          value={doc.atmosphere.fog.falloff}
+          value={fog.falloff}
           min={0}
           max={1}
           step={0.02}
           defaultValue={0}
-          disabled={doc.atmosphere.fog.density <= 0}
+          disabled={fog.density <= 0}
           format={(v) => `${Math.round(v * 100)}%`}
           onChange={(falloff) => patchAtmosphere('fog', { falloff })}
         />
-        <SwitchRow
-          label="雾覆盖天空"
-          checked={doc.atmosphere.fog.sky}
-          disabled={doc.atmosphere.fog.density <= 0}
-          onChange={(sky) => patchAtmosphere('fog', { sky })}
-        />
         <SliderField
-          label="空气尘埃数量"
-          value={doc.atmosphere.dust.amount}
+          label="光源散射与灯晕"
+          value={fog.light}
           min={0}
           max={1}
-          step={0.01}
-          defaultValue={0}
+          step={0.02}
+          defaultValue={0.5}
+          disabled={fog.density <= 0}
           format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(amount) => patchAtmosphere('dust', { amount })}
+          onChange={(light) => patchAtmosphere('fog', { light })}
         />
-        {doc.atmosphere.dust.amount > 0 && (
+        <SwitchRow
+          label="自动采样雾色"
+          description="按天空或远处景物平均颜色自动取色"
+          checked={fog.color === null}
+          disabled={fog.density <= 0}
+          onChange={handleToggleAutoFogColor}
+        />
+        {fog.color !== null && (
+          <label className="flex items-center justify-between text-[13px] cursor-pointer">
+            <span style={{ color: 'var(--on-surface-variant)' }}>自定义雾色</span>
+            <input
+              type="color"
+              value={fog.color}
+              className="w-8 h-7 rounded border-0 bg-transparent cursor-pointer"
+              onChange={(e) => patchAtmosphere('fog', { color: e.target.value })}
+            />
+          </label>
+        )}
+        <Disclosure label="更多雾效参数">
           <SliderField
-            label="尘埃亮度"
-            value={doc.atmosphere.dust.brightness}
+            label="雾纹不均匀度"
+            value={fog.noise}
             min={0}
             max={1}
             step={0.02}
-            defaultValue={0.5}
+            defaultValue={0}
+            disabled={fog.density <= 0}
             format={(v) => `${Math.round(v * 100)}%`}
-            onChange={(brightness) => patchAtmosphere('dust', { brightness })}
+            onChange={(noise) => patchAtmosphere('fog', { noise })}
           />
-        )}
+          <SliderField
+            label="雾纹尺度（米）"
+            value={fog.noiseSize}
+            min={NOISE_SIZE_RANGE[0]}
+            max={NOISE_SIZE_RANGE[1]}
+            step={0.5}
+            defaultValue={5}
+            disabled={fog.density <= 0 || fog.noise <= 0}
+            format={(v) => `${v.toFixed(1)} m`}
+            onChange={(noiseSize) => patchAtmosphere('fog', { noiseSize })}
+          />
+          <SwitchRow
+            label="雾覆盖天空"
+            checked={fog.sky}
+            disabled={fog.density <= 0}
+            onChange={(sky) => patchAtmosphere('fog', { sky })}
+          />
+        </Disclosure>
+
+        <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+          <SliderField
+            label="空气尘埃数量"
+            value={dust.amount}
+            min={0}
+            max={1}
+            step={0.01}
+            defaultValue={0}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(amount) => patchAtmosphere('dust', { amount })}
+          />
+          {dust.amount > 0 && (
+            <>
+              {!hasEnabledLights && (
+                <p className="text-[11.5px] m-0" style={{ color: 'var(--tertiary)' }}>
+                  尘埃仅被场景光源照亮，请确保至少启用一盏光源。
+                </p>
+              )}
+              <SliderField
+                label="尘埃颗粒大小"
+                value={dust.size}
+                min={0}
+                max={1}
+                step={0.02}
+                defaultValue={0.3}
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(size) => patchAtmosphere('dust', { size })}
+              />
+              <SliderField
+                label="尘埃亮度"
+                value={dust.brightness}
+                min={0}
+                max={1}
+                step={0.02}
+                defaultValue={0.5}
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(brightness) => patchAtmosphere('dust', { brightness })}
+              />
+              <Disclosure label="尘埃分布范围与随机种子">
+                <SliderField
+                  label="最近距离（米）"
+                  value={dust.near}
+                  min={DUST_NEAR_RANGE[0]}
+                  max={DUST_NEAR_RANGE[1]}
+                  step={0.1}
+                  defaultValue={0.3}
+                  format={(v) => `${v.toFixed(1)} m`}
+                  onChange={(near) => patchAtmosphere('dust', { near: Math.min(near, dust.far) })}
+                />
+                <SliderField
+                  label="最远距离（米）"
+                  value={dust.far}
+                  min={DUST_FAR_RANGE[0]}
+                  max={DUST_FAR_RANGE[1]}
+                  step={1}
+                  defaultValue={8}
+                  format={(v) => `${v.toFixed(0)} m`}
+                  onChange={(far) => patchAtmosphere('dust', { far: Math.max(far, dust.near) })}
+                />
+                <Button
+                  variant="tonal"
+                  size="sm"
+                  className="w-full"
+                  onPress={() =>
+                    patchAtmosphere('dust', {
+                      seed: dust.seed >= DUST_SEED_RANGE[1] ? DUST_SEED_RANGE[0] : dust.seed + 1,
+                    })
+                  }
+                >
+                  随机重排尘埃分布（#{dust.seed}）
+                </Button>
+              </Disclosure>
+            </>
+          )}
+        </div>
       </SectionCard>
 
       <SectionCard
@@ -284,102 +463,397 @@ function LensPostTab() {
           </Button>
         }
       >
+        {/* Bloom */}
         <SliderField
           label="高光辉光（Bloom）"
-          value={doc.post.bloom.intensity}
+          value={post.bloom.intensity}
           min={0}
           max={1}
           step={0.01}
           defaultValue={0}
           format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(intensity) => patchPost({ bloom: { ...doc.post.bloom, intensity } })}
+          onChange={(intensity) => patchPostSection('bloom', { intensity })}
         />
+        {post.bloom.intensity > 0 && (
+          <Disclosure label="Bloom 阈值与半径">
+            <SliderField
+              label="高光阈值"
+              value={post.bloom.threshold}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0.75}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(threshold) => patchPostSection('bloom', { threshold })}
+            />
+            <SliderField
+              label="散射半径"
+              value={post.bloom.radius}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0.5}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(radius) => patchPostSection('bloom', { radius })}
+            />
+          </Disclosure>
+        )}
+
+        {/* 光学扩散（白柔 / 黑柔） */}
         <SliderField
-          label="光学黑柔扩散"
-          value={doc.post.diffusion.intensity}
+          label="光学扩散（柔光镜）"
+          value={post.diffusion.intensity}
           min={0}
           max={1}
           step={0.01}
           defaultValue={0}
           format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(intensity) => patchPost({ diffusion: { ...doc.post.diffusion, intensity } })}
+          onChange={(intensity) => patchPostSection('diffusion', { intensity })}
         />
+        {post.diffusion.intensity > 0 && (
+          <Disclosure label="光学扩散半径与阈值（0%=白柔，提高=黑柔）">
+            <SliderField
+              label="扩散半径"
+              value={post.diffusion.radius}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0.6}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(radius) => patchPostSection('diffusion', { radius })}
+            />
+            <SliderField
+              label="亮部阈值"
+              value={post.diffusion.threshold}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(threshold) => patchPostSection('diffusion', { threshold })}
+            />
+          </Disclosure>
+        )}
+
+        {/* 柔焦 */}
         <SliderField
           label="柔焦（Soft Focus）"
-          value={doc.post.softFocus.intensity}
+          value={post.softFocus.intensity}
           min={0}
           max={1}
           step={0.01}
           defaultValue={0}
           format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(intensity) => patchPost({ softFocus: { ...doc.post.softFocus, intensity } })}
+          onChange={(intensity) => patchPostSection('softFocus', { intensity })}
         />
+        {post.softFocus.intensity > 0 && (
+          <Disclosure label="柔焦半径与高光提亮">
+            <SliderField
+              label="柔焦半径"
+              value={post.softFocus.radius}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0.5}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(radius) => patchPostSection('softFocus', { radius })}
+            />
+            <SliderField
+              label="高光提亮"
+              value={post.softFocus.glow}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0.3}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(glow) => patchPostSection('softFocus', { glow })}
+            />
+          </Disclosure>
+        )}
+
+        {/* 钝化 */}
+        <SliderField
+          label="画面钝化（Soften）"
+          value={post.soften.intensity}
+          min={0}
+          max={1}
+          step={0.01}
+          defaultValue={0}
+          format={(v) => `${Math.round(v * 100)}%`}
+          onChange={(intensity) => patchPostSection('soften', { intensity })}
+        />
+        {post.soften.intensity > 0 && (
+          <SliderField
+            label="钝化半径"
+            value={post.soften.radius}
+            min={0}
+            max={1}
+            step={0.01}
+            defaultValue={0.3}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(radius) => patchPostSection('soften', { radius })}
+          />
+        )}
+
+        {/* 胶片红晕 */}
         <SliderField
           label="胶片红晕（Halation）"
-          value={doc.post.halation.intensity}
+          value={post.halation.intensity}
           min={0}
           max={1}
           step={0.01}
           defaultValue={0}
           format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(intensity) => patchPost({ halation: { ...doc.post.halation, intensity } })}
+          onChange={(intensity) => patchPostSection('halation', { intensity })}
         />
+        {post.halation.intensity > 0 && (
+          <Disclosure label="胶片红晕阈值、半径与颜色">
+            <SliderField
+              label="红晕阈值"
+              value={post.halation.threshold}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0.85}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(threshold) => patchPostSection('halation', { threshold })}
+            />
+            <SliderField
+              label="红晕半径"
+              value={post.halation.radius}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0.3}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(radius) => patchPostSection('halation', { radius })}
+            />
+            <label className="flex items-center justify-between text-[13px] cursor-pointer">
+              <span style={{ color: 'var(--on-surface-variant)' }}>红晕颜色</span>
+              <input
+                type="color"
+                value={post.halation.color}
+                className="w-8 h-7 rounded border-0 bg-transparent cursor-pointer"
+                onChange={(e) => patchPostSection('halation', { color: e.target.value })}
+              />
+            </label>
+          </Disclosure>
+        )}
+
+        {/* 丁达尔光束 */}
         <SliderField
           label="丁达尔光束（God Rays）"
-          value={doc.post.rays.intensity}
+          value={post.rays.intensity}
           min={0}
           max={1}
           step={0.01}
           defaultValue={0}
           format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(intensity) => patchPost({ rays: { ...doc.post.rays, intensity } })}
+          onChange={(intensity) => patchPostSection('rays', { intensity })}
         />
         <SliderField
-          label="镜头色差"
-          value={doc.post.lens.aberration}
+          label="逆光轮廓光束"
+          value={post.rays.rim}
           min={0}
           max={1}
           step={0.01}
           defaultValue={0}
           format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(aberration) => patchPost({ lens: { ...doc.post.lens, aberration } })}
+          onChange={(rim) => patchPostSection('rays', { rim })}
         />
-        <SliderField
-          label="镜头暗角"
-          value={doc.post.lens.vignette}
-          min={-1}
-          max={1}
-          step={0.02}
-          defaultValue={0}
-          format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(vignette) => patchPost({ lens: { ...doc.post.lens, vignette } })}
-        />
-        <SliderField
-          label="镜头畸变"
-          value={doc.post.lens.distortion}
-          min={-1}
-          max={1}
-          step={0.02}
-          defaultValue={0}
-          format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(distortion) => patchPost({ lens: { ...doc.post.lens, distortion } })}
-        />
-        <SliderField
-          label="胶片颗粒"
-          value={doc.post.grain.amount}
-          min={0}
-          max={1}
-          step={0.01}
-          defaultValue={0}
-          format={(v) => `${Math.round(v * 100)}%`}
-          onChange={(amount) => patchPost({ grain: { ...doc.post.grain, amount } })}
-        />
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        {(post.rays.intensity > 0 || post.rays.rim > 0) && (
+          <Disclosure label="光束阈值、长度与光源设置">
+            {!usedRays && (
+              <p className="text-[11.5px] m-0" style={{ color: 'var(--error)' }}>
+                当前没有位于相机前方的可用光源，光束不会生效。
+              </p>
+            )}
+            {post.rays.rim > 0 && doc.fusion.relight.rim === 0 && (
+              <p className="text-[11.5px] m-0" style={{ color: 'var(--tertiary)' }}>
+                融合面板的「立绘轮廓光」为 0%，轮廓光束将不明显。
+              </p>
+            )}
+            <SliderField
+              label="光束亮度阈值"
+              value={post.rays.threshold}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0.8}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(threshold) => patchPostSection('rays', { threshold })}
+            />
+            <SliderField
+              label="光束散射长度"
+              value={post.rays.length}
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={0.5}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(length) => patchPostSection('rays', { length })}
+            />
+            <SelectField
+              label="光束来源光源"
+              value={selectedRaysLight}
+              options={raysLightOptions}
+              onChange={(v) => patchPostSection('rays', { light: v === AUTO_LIGHT ? null : v })}
+            />
+            <SwitchRow
+              label="仅天空区域发光"
+              description={hasBgDepth ? '避免地面高光产生杂散光束' : '等待背景深度完成后生效'}
+              checked={post.rays.skyOnly}
+              onChange={(skyOnly) => patchPostSection('rays', { skyOnly })}
+            />
+          </Disclosure>
+        )}
+
+        {/* 镜头光学 */}
+        <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+          <SliderField
+            label="镜头畸变"
+            value={post.lens.distortion}
+            min={-1}
+            max={1}
+            step={0.02}
+            defaultValue={0}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(distortion) => patchPostSection('lens', { distortion })}
+          />
+          <SliderField
+            label="镜头色差"
+            value={post.lens.aberration}
+            min={0}
+            max={1}
+            step={0.01}
+            defaultValue={0}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(aberration) => patchPostSection('lens', { aberration })}
+          />
+          <SliderField
+            label="镜头暗角"
+            value={post.lens.vignette}
+            min={-1}
+            max={1}
+            step={0.02}
+            defaultValue={0}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(vignette) => patchPostSection('lens', { vignette })}
+          />
+          {post.lens.vignette !== 0 && (
+            <Disclosure label="暗角中点与羽化">
+              <SliderField
+                label="暗角中点"
+                value={post.lens.midpoint}
+                min={0}
+                max={1}
+                step={0.01}
+                defaultValue={0.5}
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(midpoint) => patchPostSection('lens', { midpoint })}
+              />
+              <SliderField
+                label="暗角羽化"
+                value={post.lens.feather}
+                min={0}
+                max={1}
+                step={0.01}
+                defaultValue={0.5}
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(feather) => patchPostSection('lens', { feather })}
+              />
+            </Disclosure>
+          )}
+        </div>
+
+        {/* 胶片颗粒 */}
+        <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+          <SliderField
+            label="胶片颗粒"
+            value={post.grain.amount}
+            min={0}
+            max={1}
+            step={0.01}
+            defaultValue={0}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(amount) => patchPostSection('grain', { amount })}
+          />
+          {post.grain.amount > 0 && (
+            <Disclosure label="颗粒尺寸与彩色颗粒度">
+              <SliderField
+                label="颗粒尺寸"
+                value={post.grain.size}
+                min={0}
+                max={1}
+                step={0.01}
+                defaultValue={0.3}
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(size) => patchPostSection('grain', { size })}
+              />
+              <SliderField
+                label="彩色颗粒程度"
+                value={post.grain.color}
+                min={0}
+                max={1}
+                step={0.01}
+                defaultValue={0.3}
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(color) => patchPostSection('grain', { color })}
+              />
+            </Disclosure>
+          )}
+        </div>
+
+        {/* 半色调网点 */}
+        <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+          <SliderField
+            label="半色调网点（Halftone）"
+            value={post.halftone.intensity}
+            min={0}
+            max={1}
+            step={0.01}
+            defaultValue={0}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(intensity) => patchPostSection('halftone', { intensity })}
+          />
+          {post.halftone.intensity > 0 && (
+            <div className="space-y-2.5 pl-2.5 border-l" style={{ borderColor: 'color-mix(in srgb, var(--outline-variant) 75%, transparent)' }}>
+              <Segmented
+                value={post.halftone.color ? 'color' : 'mono'}
+                options={HALFTONE_MODE_OPTIONS}
+                onChange={(v) => patchPostSection('halftone', { color: v === 'color' })}
+                className="w-full justify-between"
+              />
+              <SliderField
+                label="网点大小"
+                value={post.halftone.size}
+                min={0}
+                max={1}
+                step={0.01}
+                defaultValue={0.4}
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(size) => patchPostSection('halftone', { size })}
+              />
+              <SliderField
+                label="网点角度"
+                value={post.halftone.angle * 90}
+                min={0}
+                max={90}
+                step={1}
+                defaultValue={0}
+                format={(v) => `${Math.round(v)}°`}
+                onChange={(deg) => patchPostSection('halftone', { angle: deg / 90 })}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: 'var(--outline-variant)' }}>
           <span className="text-[13.5px]" style={{ color: 'var(--on-surface-variant)' }}>
             色调映射
           </span>
           <Segmented
-            value={doc.post.toneMapping}
+            value={post.toneMapping}
             options={TONE_MAP_OPTIONS}
             onChange={(toneMapping) => patchPost({ toneMapping })}
           />

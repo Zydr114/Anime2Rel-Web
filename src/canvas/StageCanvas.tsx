@@ -24,7 +24,7 @@ import { Engine } from '@/engine/Engine'
 import { focusPoint } from '@/focus/params'
 import { characterBox, characterGround, characterUV } from '@/fusion/placement'
 import { computeBallPreview } from '@/lighting/preview'
-import { sampleDepth } from '@/lighting/sampling'
+import { pickAlpha, sampleDepth } from '@/lighting/sampling'
 import { buildSceneLayout, type SceneLayout } from '@/scene3d/layout'
 import {
   cameraProjection,
@@ -419,10 +419,31 @@ export function StageCanvas() {
     const docPt = screenToDoc(viewRef.current, { x: sx, y: sy })
 
     if (pane === 'post' && pickFocusMode) {
-      useApp.getState().patchFocus({ target: { kind: 'background', x: docPt.x, y: docPt.y } })
+      const ch = doc.character
+      let pickedChar = false
+      if (ch) {
+        const uvHit = characterUV(doc, docPt)
+        if (uvHit.inside && pickAlpha(ch.id, uvHit.point) > 0.5) {
+          useApp.getState().patchFocus({ target: { kind: 'character', u: uvHit.point.x, v: uvHit.point.y } })
+          pickedChar = true
+        }
+      }
+      if (!pickedChar) {
+        useApp.getState().patchFocus({
+          target: {
+            kind: 'background',
+            x: clamp(docPt.x, 0, doc.background.width),
+            y: clamp(docPt.y, 0, doc.background.height),
+          },
+        })
+      }
       useUI.getState().setPickFocusMode(false)
-      const z = bgDepth ? sceneDepth(sampleDepth(bgDepth, docPt, doc.background).depth, depthScaleFor(bgDepth, doc.scene.scaleFactor)) : null
-      useUI.getState().notify(z ? `已对焦至 ${z.toFixed(2)} m` : '已更新对焦点')
+      if (pickedChar) {
+        useUI.getState().notify('已对焦至立绘所选位置（随立绘移动）')
+      } else {
+        const z = bgDepth ? sceneDepth(sampleDepth(bgDepth, docPt, doc.background).depth, depthScaleFor(bgDepth, doc.scene.scaleFactor)) : null
+        useUI.getState().notify(z ? `已对焦至背景 ${z.toFixed(2)} m` : '已更新对焦点')
+      }
       return
     }
 

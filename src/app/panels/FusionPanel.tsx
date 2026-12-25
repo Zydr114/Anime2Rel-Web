@@ -1,25 +1,44 @@
 /** 「融合」面板：自动光源分析、太阳/点光源精调、立绘与背景同步重光照、法线混合、色彩匹配、阴影接地与边缘质感。 */
-import { inverseDepth, sceneDepth } from '@/algo/camera'
+import { useRef } from 'react'
+import { fromAngles, inverseDepth, sceneDepth, toAngles } from '@/algo/camera'
 import { hexToLinear, linearToHex } from '@/algo/color'
 import { clamp } from '@/algo/geometry'
 import { kelvinToRgb, nearestKelvin } from '@/algo/kelvin'
+import type { Estimator } from '@/analysis/protocol'
 import { reanalyze } from '@/analysis/service'
+import { lightName } from '@/app/lightName'
+import { waterActive } from '@/focus/model'
 import type { BackgroundRelightMode, RelightStyle, ShadowMode } from '@/fusion/model'
 import { characterBox, characterDepth } from '@/fusion/placement'
+import { cutOff, surfaceState } from '@/fusion/shadow'
 import { lampPosition, MAX_LIGHT_DEPTH, newDirectionalLight, newPointLight, pointLightRadius } from '@/lighting/model'
 import { sampleDepth } from '@/lighting/sampling'
+import { fromGround, toGround } from '@/spatial/camera'
 import { depthScaleFor, sceneRangeMeters } from '@/spatial/depthScale'
 import { getDepthResult, useDepth } from '@/state/depth'
-import { characterInfo } from '@/state/fusion'
+import { characterInfo, useFusion } from '@/state/fusion'
 import { useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
 import { Button } from '@/ui/Button'
 import { DirectionSphere } from '@/ui/DirectionSphere'
+import { Disclosure } from '@/ui/Disclosure'
 import { SectionCard } from '@/ui/SectionCard'
 import { Segmented } from '@/ui/Segmented'
 import { SliderField } from '@/ui/SliderField'
 import { SwitchRow } from '@/ui/SwitchRow'
+
+const DEG = 180 / Math.PI
+const RAD = Math.PI / 180
+
+const ESTIMATOR_LABELS: Record<Estimator, string> = {
+  A: '可见光源',
+  B: '球谐明暗',
+  C: '轮廓分布',
+  D: '天空梯度',
+}
+
+const formatMs = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`)
 
 const RELIGHT_OPTIONS: readonly { value: RelightStyle; label: string }[] = [
   { value: 'realistic', label: '写实' },
@@ -44,6 +63,7 @@ export function FusionPanel() {
   const removeLight = useApp((s) => s.removeLight)
   const setAmbient = useApp((s) => s.setAmbient)
   const patchFusionSection = useApp((s) => s.patchFusionSection)
+  const resetFusion = useApp((s) => s.resetFusion)
 
   const selectedId = useLighting((s) => s.selectedId)
   const select = useLighting((s) => s.select)
@@ -53,7 +73,9 @@ export function FusionPanel() {
 
   const showNormals = useUI((s) => s.showNormals)
   const setShowNormals = useUI((s) => s.setShowNormals)
+  const bgNoise = useFusion((s) => s.background?.info.noise)
   useDepth((s) => s.resultsVersion)
+  const azimuthRef = useRef(0)
 
   const bgDepth = getDepthResult(doc.background?.id)
   const depthScale = depthScaleFor(bgDepth, doc.scene.scaleFactor)
@@ -71,6 +93,16 @@ export function FusionPanel() {
     : Math.sqrt(sceneRange.min * sceneRange.max)
   const activePointRadiusMeters =
     activeLight?.type === 'point' ? pointLightRadius(activeLight, fallbackRadiusMeters) : 2.0
+  const activeGroundDir = activeLight?.type === 'directional' ? toGround(doc.scene, activeLight.direction) : null
+  const activeAngles = activeGroundDir ? toAngles(activeGroundDir) : null
+  const activeBacklit = activeGroundDir ? activeGroundDir[2] < 0 : false
+  const bgNoiseSigma = bgNoise ? ((bgNoise[0] + bgNoise[1] + bgNoise[2]) / 3) * 255 : null
+  const shadowWarning = waterActive(doc.focus)
+    ? '水体遮挡开启时，接地点视为水线，站立阴影自动隐藏。'
+    : cutOff(doc, info)
+      ? '检测到半身像立绘且接地点为自动，已跳过站立阴影（可手动指定接地点）。'
+      : null
+  const shadowSurface = doc.fusion.shadow.mode === 'surface' ? surfaceState(doc, bgDepth) : 'ok'
 
   const handleAddDirectional = () => {
     const l = newDirectionalLight(0.85)
@@ -101,7 +133,7 @@ export function FusionPanel() {
         }
       >
         <div className="flex flex-wrap gap-1.5">
-          {lights.map((l, idx) => {
+          {lights.map((l) => {
             const sel = activeLight?.id === l.id
             const hex = linearToHex(l.color)
             return (
@@ -117,7 +149,7 @@ export function FusionPanel() {
                 }}
               >
                 <span className="w-2.5 h-2.5 rounded-full border border-white/40" style={{ background: hex }} />
-                <span>{l.type === 'directional' ? `太阳 ${idx + 1}` : `点光 ${idx + 1}`}</span>
+                <span>{lightName(lights, l)}</span>
                 {l.origin && (
                   <span
                     className="text-[10.5px] px-1 rounded"
@@ -176,6 +208,55 @@ export function FusionPanel() {
               </div>
             </div>
 
+            {activeLight.type === 'directional' && activeAngles && activeGroundDir && (
+              <div className="space-y-2.5">
+                <SliderField
+                  label="方位角（相对地面）"
+                  value={activeAngles.azimuth * DEG}
+                  min={-180}
+                  max={180}
+                  step={1}
+                  defaultValue={0}
+                  format={(v) => `${Math.round(v)}°`}
+                  onChange={(deg) => {
+                    azimuthRef.current = deg * RAD
+                    updateLight(activeLight.id, {
+                      direction: fromGround(doc.scene, fromAngles(deg * RAD, activeAngles.elevation)),
+                    })
+                  }}
+                />
+                <SliderField
+                  label="仰角（相对地面）"
+                  value={activeAngles.elevation * DEG}
+                  min={-90}
+                  max={90}
+                  step={1}
+                  defaultValue={35}
+                  format={(v) => `${Math.round(v)}°`}
+                  onChange={(deg) => {
+                    if (Math.hypot(activeGroundDir[0], activeGroundDir[2]) > 1e-4) {
+                      azimuthRef.current = Math.atan2(activeGroundDir[0], activeGroundDir[2])
+                    }
+                    updateLight(activeLight.id, {
+                      direction: fromGround(doc.scene, fromAngles(azimuthRef.current, deg * RAD)),
+                    })
+                  }}
+                />
+                <SwitchRow
+                  label="背光方向"
+                  description="在地面水平面内翻转至人物后方，适合逆光轮廓光"
+                  checked={activeBacklit}
+                  onChange={(checked) => {
+                    if (checked !== activeBacklit) {
+                      updateLight(activeLight.id, {
+                        direction: fromGround(doc.scene, [activeGroundDir[0], activeGroundDir[1], -activeGroundDir[2]]),
+                      })
+                    }
+                  }}
+                />
+              </div>
+            )}
+
             <SliderField
               label="色温（Kelvin）"
               value={activeKelvin}
@@ -189,6 +270,38 @@ export function FusionPanel() {
 
             {activeLight.type === 'point' && (
               <div className="space-y-2">
+                {doc.background && (
+                  <>
+                    <SliderField
+                      label="水平位置 X"
+                      value={(activeLight.position.x / Math.max(doc.background.width, 1)) * 100}
+                      min={0}
+                      max={100}
+                      step={0.5}
+                      format={(v) => `${Math.round(v)}%`}
+                      onChange={(pct) => {
+                        if (!doc.background) return
+                        updateLight(activeLight.id, {
+                          position: { ...activeLight.position, x: (pct / 100) * doc.background.width },
+                        })
+                      }}
+                    />
+                    <SliderField
+                      label="垂直位置 Y"
+                      value={(activeLight.position.y / Math.max(doc.background.height, 1)) * 100}
+                      min={0}
+                      max={100}
+                      step={0.5}
+                      format={(v) => `${Math.round(v)}%`}
+                      onChange={(pct) => {
+                        if (!doc.background) return
+                        updateLight(activeLight.id, {
+                          position: { ...activeLight.position, y: (pct / 100) * doc.background.height },
+                        })
+                      }}
+                    />
+                  </>
+                )}
                 <SliderField
                   label="距相机距离（米）"
                   value={activePointMeters}
@@ -268,6 +381,68 @@ export function FusionPanel() {
         />
 
         <SwitchRow label="叠加灰球光照预览" checked={showBall} onChange={setShowBall} />
+
+        {/* 自动光源分析详情 */}
+        {analysis?.state === 'done' && (
+          <div className="space-y-2 pt-1">
+            {analysis.result.diffuse && (
+              <div
+                className="rounded-xl px-3 py-2 text-[12px] leading-relaxed"
+                style={{ background: 'color-mix(in srgb, var(--primary) 14%, transparent)', color: 'var(--on-surface)' }}
+              >
+                <div className="font-medium" style={{ color: 'var(--primary)' }}>
+                  检测到阴天 / 均匀漫射光环境
+                </div>
+                <div style={{ color: 'var(--on-surface-variant)' }}>
+                  画面缺乏强烈主方向光，已以柔和环境光为主，可按需手动加灯。
+                </div>
+              </div>
+            )}
+            <Disclosure label={`光源分析详情（耗时 ${formatMs(analysis.result.ms)}）`}>
+              {(() => {
+                const r = analysis.result.report
+                const shAngles = r.sh ? toAngles(toGround(doc.scene, r.sh.direction)) : null
+                return (
+                  <ul className="m-0 pl-4 space-y-1 text-[11.5px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+                    <li>可见高亮光源：{r.visible.count} 处（天空区域 {r.visible.sky} 处）</li>
+                    <li>
+                      {r.sh && shAngles
+                        ? `球谐明暗方向：方位 ${Math.round(shAngles.azimuth * DEG)}° · 仰角 ${Math.round(shAngles.elevation * DEG)}°（置信度 ${Math.round(r.sh.confidence * 100)}%）`
+                        : '球谐明暗方向：未检出明显主光'}
+                    </li>
+                    <li>
+                      {r.contour
+                        ? `物体轮廓明暗：角度 ${Math.round(r.contour.angle * DEG)}°（置信度 ${Math.round(r.contour.confidence * 100)}%）`
+                        : '物体轮廓明暗：有效轮廓不足'}
+                    </li>
+                    <li>
+                      {r.skyGradient
+                        ? `天空亮度梯度：角度 ${Math.round(r.skyGradient.angle * DEG)}°（置信度 ${Math.round(r.skyGradient.confidence * 100)}%）`
+                        : '天空亮度梯度：未检出显著梯度'}
+                    </li>
+                    <li>
+                      天空占比 {Math.round(r.skyFraction * 100)}% · 天空变化 {r.skyVariation.toFixed(2)} · 画面对比度 {r.contrast.toFixed(1)}
+                    </li>
+                    {lights.map(
+                      (l) =>
+                        l.origin && (
+                          <li key={l.id}>
+                            {lightName(lights, l)}：来源 {l.origin.sources.map((s) => ESTIMATOR_LABELS[s]).join('、')} · 置信度{' '}
+                            {Math.round(l.origin.confidence * 100)}%
+                          </li>
+                        ),
+                    )}
+                  </ul>
+                )
+              })()}
+            </Disclosure>
+          </div>
+        )}
+        {analysis?.state === 'error' && (
+          <p className="text-[12px] m-0" style={{ color: 'var(--error)' }}>
+            光源分析失败：{analysis.message}
+          </p>
+        )}
       </SectionCard>
 
       {/* 立绘 + 背景同步重光照 */}
@@ -430,6 +605,16 @@ export function FusionPanel() {
           format={(v) => `${Math.round(v * 100)}%`}
           onChange={(detail) => patchFusionSection('normals', { detail })}
         />
+        <SliderField
+          label="剪影膨胀半径"
+          value={doc.fusion.normals.inflateRadius * 100}
+          min={1}
+          max={20}
+          step={0.5}
+          defaultValue={8}
+          format={(v) => `${v.toFixed(1)}%`}
+          onChange={(v) => patchFusionSection('normals', { inflateRadius: v / 100 })}
+        />
       </SectionCard>
 
       {/* 色彩匹配 */}
@@ -483,6 +668,16 @@ export function FusionPanel() {
 
       {/* 阴影与接地 */}
       <SectionCard title="阴影与接地">
+        {shadowWarning && (
+          <p className="text-[12px] m-0 leading-snug" style={{ color: 'var(--tertiary)' }}>
+            {shadowWarning}
+          </p>
+        )}
+        {!shadowWarning && shadowSurface !== 'ok' && (
+          <p className="text-[12px] m-0 leading-snug" style={{ color: 'var(--tertiary)' }}>
+            {shadowSurface === 'noDepth' ? '背景深度未就绪，贴合 3D 表面投影将回退为平面投影。' : '当前为相对深度模型，贴合 3D 表面投影精度受限，将回退为平面投影。'}
+          </p>
+        )}
         <div className="flex items-center justify-between gap-2">
           <span className="text-[13.5px]" style={{ color: 'var(--on-surface-variant)' }}>
             投影方式
@@ -553,6 +748,58 @@ export function FusionPanel() {
           format={(v) => `${Math.round(v * 100)}%`}
           onChange={(bounce) => patchFusionSection('grounding', { bounce })}
         />
+        <Disclosure label="更多阴影与接地参数">
+          <SliderField
+            label="接触阴影范围"
+            value={doc.fusion.shadow.contactSize * 100}
+            min={30}
+            max={300}
+            step={5}
+            defaultValue={100}
+            format={(v) => `${Math.round(v)}%`}
+            onChange={(v) => patchFusionSection('shadow', { contactSize: v / 100 })}
+          />
+          <SliderField
+            label="接触阴影柔和度"
+            value={doc.fusion.shadow.contactSoftness}
+            min={0}
+            max={1}
+            step={0.01}
+            defaultValue={0.6}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(contactSoftness) => patchFusionSection('shadow', { contactSoftness })}
+          />
+          <SliderField
+            label="身体挡光厚度"
+            value={doc.fusion.shadow.bodyDepth * 100}
+            min={5}
+            max={50}
+            step={1}
+            defaultValue={15}
+            format={(v) => `${Math.round(v)}%`}
+            onChange={(v) => patchFusionSection('shadow', { bodyDepth: v / 100 })}
+          />
+          <SliderField
+            label="离地遮蔽作用高度"
+            value={doc.fusion.grounding.occlusionRange * 100}
+            min={5}
+            max={100}
+            step={1}
+            defaultValue={25}
+            format={(v) => `${Math.round(v)}%`}
+            onChange={(v) => patchFusionSection('grounding', { occlusionRange: v / 100 })}
+          />
+          <SliderField
+            label="地面反光作用高度"
+            value={doc.fusion.grounding.bounceRange * 100}
+            min={5}
+            max={100}
+            step={1}
+            defaultValue={30}
+            format={(v) => `${Math.round(v)}%`}
+            onChange={(v) => patchFusionSection('grounding', { bounceRange: v / 100 })}
+          />
+        </Disclosure>
       </SectionCard>
 
       {/* 边缘质感 */}
@@ -571,6 +818,16 @@ export function FusionPanel() {
           defaultValue={0.15}
           format={(v) => `${Math.round(v * 100)}%`}
           onChange={(lightWrap) => patchFusionSection('edge', { lightWrap })}
+        />
+        <SliderField
+          label="Light Wrap 半径"
+          value={doc.fusion.edge.wrapRadius * 100}
+          min={0.1}
+          max={3}
+          step={0.1}
+          defaultValue={0.8}
+          format={(v) => `${v.toFixed(1)}%`}
+          onChange={(v) => patchFusionSection('edge', { wrapRadius: v / 100 })}
         />
         <SliderField
           label="边缘羽化（px）"
@@ -596,13 +853,22 @@ export function FusionPanel() {
           label="背景噪声匹配"
           value={doc.fusion.edge.noise}
           min={0}
-          max={1.5}
+          max={2}
           step={0.02}
           defaultValue={1}
           format={(v) => `${Math.round(v * 100)}%`}
           onChange={(noise) => patchFusionSection('edge', { noise })}
         />
+        {bgNoiseSigma !== null && (
+          <p className="text-[11.5px] m-0 mono" style={{ color: 'var(--on-surface-variant)' }}>
+            测得背景噪点标准差：σ ≈ {bgNoiseSigma.toFixed(1)} / 255
+          </p>
+        )}
       </SectionCard>
+
+      <Button variant="outlined" size="sm" className="w-full" onPress={resetFusion}>
+        复位全部融合参数
+      </Button>
     </div>
   )
 }

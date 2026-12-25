@@ -155,6 +155,29 @@ export function groundAxes(scene: Pick<SceneSpatialDoc, 'pitch' | 'roll'>): { ri
   return { right, back, up }
 }
 
+/**
+ * 相机空间方向 → 地面坐标系分量（右、上、朝向相机一侧）：
+ * 仰角为与地面夹角，方位角从相机一侧（顺光）量起，正值来自右侧。
+ */
+export function toGround(scene: Pick<SceneSpatialDoc, 'pitch' | 'roll'>, d: Vec3): Vec3 {
+  const { right, back, up } = groundAxes(scene)
+  return [
+    d[0] * right[0] + d[1] * right[1] + d[2] * right[2],
+    d[0] * up[0] + d[1] * up[1] + d[2] * up[2],
+    d[0] * back[0] + d[1] * back[1] + d[2] * back[2],
+  ]
+}
+
+/** 地面坐标系分量 → 相机空间方向（toGround 的逆） */
+export function fromGround(scene: Pick<SceneSpatialDoc, 'pitch' | 'roll'>, g: Vec3): Vec3 {
+  const { right, back, up } = groundAxes(scene)
+  return [
+    right[0] * g[0] + up[0] * g[1] + back[0] * g[2],
+    right[1] * g[0] + up[1] * g[1] + back[1] * g[2],
+    right[2] * g[0] + up[2] * g[1] + back[2] * g[2],
+  ]
+}
+
 /** 参考网格/立方体的三个世界正交轴（相机空间，受 yaw 水平旋转） */
 export function sceneAxes(scene: Pick<SceneSpatialDoc, 'pitch' | 'roll' | 'yaw'>): { x: Vec3; y: Vec3; z: Vec3 } {
   const { right, back, up } = groundAxes(scene)

@@ -21,7 +21,7 @@ import {
   type SplitToning,
   type WheelKey,
 } from '@/grade/model'
-import { DEFAULT_POST, type PostDoc } from '@/grade/post'
+import { DEFAULT_POST, type PostDoc, type PostSection } from '@/grade/post'
 import { DEFAULT_LIGHTING, MAX_LIGHTS, type Light, type LightingDoc } from '@/lighting/model'
 import { DEFAULT_SCENE, type SceneSpatialDoc } from '@/spatial/camera'
 import type { AssetRef } from './assets'
@@ -131,6 +131,7 @@ interface AppStore {
   setAmbient: (ambient: number, record?: boolean) => void
   patchFusion: (patch: Partial<FusionDoc>, record?: boolean) => void
   patchFusionSection: <K extends FusionSection>(section: K, patch: Partial<FusionDoc[K]>, record?: boolean) => void
+  resetFusion: () => void
   patchFocus: (patch: Partial<FocusDoc>, record?: boolean) => void
   patchDof: (patch: Partial<FocusDoc['dof']>, record?: boolean) => void
   patchOcclusion: (patch: Partial<FocusDoc['occlusion']>, record?: boolean) => void
@@ -144,6 +145,7 @@ interface AppStore {
   removeBlendLayer: (id: string) => void
   moveBlendLayer: (id: string, dir: -1 | 1) => void
   patchPost: (patch: Partial<PostDoc>, record?: boolean) => void
+  patchPostSection: <K extends PostSection>(section: K, patch: Partial<PostDoc[K]>, record?: boolean) => void
   resetDocument: () => void
 }
 
@@ -300,6 +302,29 @@ export const useApp = create<AppStore>((set, get) => ({
       ),
     ),
 
+  resetFusion: () =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          fusion: {
+            colorMatch: { ...DEFAULT_FUSION.colorMatch },
+            relight: { ...DEFAULT_FUSION.relight },
+            normals: { ...DEFAULT_FUSION.normals },
+            edge: { ...DEFAULT_FUSION.edge },
+            shadow: { ...DEFAULT_FUSION.shadow },
+            grounding: { ...DEFAULT_FUSION.grounding },
+            backgroundRelight: { ...DEFAULT_FUSION.backgroundRelight },
+            depthMeters: s.doc.fusion.depthMeters,
+            autoDepthScale: s.doc.fusion.autoDepthScale,
+            ground: s.doc.fusion.ground,
+          },
+        },
+        true,
+      ),
+    ),
+
   patchFocus: (patch, record = true) =>
     set((s) => commitDoc(s, { ...s.doc, focus: { ...s.doc.focus, ...patch } }, record)),
 
@@ -446,6 +471,15 @@ export const useApp = create<AppStore>((set, get) => ({
 
   patchPost: (patch, record = true) =>
     set((s) => commitDoc(s, { ...s.doc, post: { ...s.doc.post, ...patch } }, record)),
+
+  patchPostSection: (section, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        { ...s.doc, post: { ...s.doc.post, [section]: { ...s.doc.post[section], ...patch } } },
+        record,
+      ),
+    ),
 
   resetDocument: () => set({ started: false, doc: createInitialDoc(), past: [], future: [], gestureBase: null }),
 }))

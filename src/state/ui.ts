@@ -6,7 +6,7 @@ export type WorkbenchPane = 'scene' | 'place' | 'fusion' | 'post' | 'settings'
 export type PostSubTab = 'lens' | 'grade'
 export type GradeSubTab = 'basic' | 'style' | 'curves'
 export type PlaceTool = 'transform' | 'ground' | 'perspective' | 'mesh'
-export type ViewportMode = 'composite' | 'depth' | 'normal' | 'sky' | 'view3d'
+export type ViewportMode = 'composite' | 'depth' | 'normal' | 'sky' | 'focus' | 'view3d'
 export type ThemePreset = 'champagne-film' | 'studio-neutral' | 'photo-dynamic' | 'sky-teal'
 export type ColorMode = 'dark' | 'light'
 export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error'
@@ -72,6 +72,8 @@ interface UIStore {
   showOcclusionMask: boolean
   showNormals: boolean
   showHorizon: boolean
+  debugOverlay: number
+  debugEdgeAlign: boolean
   exportOpen: boolean
   themePreset: ThemePreset
   colorMode: ColorMode
@@ -96,6 +98,8 @@ interface UIStore {
   setShowOcclusionMask: (show: boolean) => void
   setShowNormals: (show: boolean) => void
   setShowHorizon: (show: boolean) => void
+  setDebugOverlay: (overlay: number) => void
+  setDebugEdgeAlign: (edgeAlign: boolean) => void
   setExportOpen: (open: boolean) => void
   setThemePreset: (preset: ThemePreset) => void
   setColorMode: (mode: ColorMode) => void
@@ -128,6 +132,8 @@ export const useUI = create<UIStore>((set) => ({
   showOcclusionMask: false,
   showNormals: false,
   showHorizon: false,
+  debugOverlay: 1,
+  debugEdgeAlign: true,
   exportOpen: false,
   themePreset: 'champagne-film',
   colorMode: 'dark',
@@ -155,6 +161,8 @@ export const useUI = create<UIStore>((set) => ({
   setShowOcclusionMask: (showOcclusionMask) => set({ showOcclusionMask }),
   setShowNormals: (showNormals) => set({ showNormals }),
   setShowHorizon: (showHorizon) => set({ showHorizon }),
+  setDebugOverlay: (debugOverlay) => set({ debugOverlay }),
+  setDebugEdgeAlign: (debugEdgeAlign) => set({ debugEdgeAlign }),
   setExportOpen: (exportOpen) => set({ exportOpen }),
   setThemePreset: (themePreset) => set({ themePreset }),
   setColorMode: (colorMode) => set({ colorMode }),

@@ -12,6 +12,7 @@ const VIEW_OPTIONS: readonly { value: ViewportMode; label: string }[] = [
   { value: 'depth', label: '深度 (m)' },
   { value: 'normal', label: '法线' },
   { value: 'sky', label: '天空' },
+  { value: 'focus', label: '对焦' },
   { value: 'view3d', label: '3D' },
 ]
 

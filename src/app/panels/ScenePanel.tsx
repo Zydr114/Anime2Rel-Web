@@ -32,7 +32,7 @@ import { clampScaleFactor, SCALE_FACTOR_RANGE, sceneRangeMeters } from '@/spatia
 import { getDepthResult, useDepth } from '@/state/depth'
 import { characterInfo, useFusion } from '@/state/fusion'
 import { useApp } from '@/state/store'
-import { useUI } from '@/state/ui'
+import { useUI, type ViewportMode } from '@/state/ui'
 import { Button } from '@/ui/Button'
 import { SectionCard } from '@/ui/SectionCard'
 import { Segmented } from '@/ui/Segmented'
@@ -80,6 +80,18 @@ const RULER_PRESETS = [
   { label: '层高 3.0m', meters: 3.0 },
 ] as const
 
+const DEBUG_VIEW_OPTIONS: readonly { value: Exclude<ViewportMode, 'view3d'>; label: string }[] = [
+  { value: 'composite', label: '合成' },
+  { value: 'depth', label: '深度' },
+  { value: 'normal', label: '法线' },
+  { value: 'sky', label: '天空' },
+  { value: 'focus', label: '对焦' },
+]
+
+function formatMs(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`
+}
+
 const DEFAULT_RULER: ScaleRuler = {
   a: { x: 0.45, y: 0.35 },
   b: { x: 0.45, y: 0.78 },
@@ -96,10 +108,17 @@ export function ScenePanel() {
   useFusion((s) => s.character)
 
   const notify = useUI((s) => s.notify)
+  const viewMode = useUI((s) => s.viewMode)
+  const setViewMode = useUI((s) => s.setViewMode)
+  const debugOverlay = useUI((s) => s.debugOverlay)
+  const setDebugOverlay = useUI((s) => s.setDebugOverlay)
+  const debugEdgeAlign = useUI((s) => s.debugEdgeAlign)
+  const setDebugEdgeAlign = useUI((s) => s.setDebugEdgeAlign)
 
   const bg = doc.background
   const bgDepth = getDepthResult(bg?.id)
   const bgJob = bg ? jobs[bg.id] : undefined
+  const chJob = doc.character ? jobs[doc.character.id] : undefined
   const range = sceneRangeMeters(bgDepth, doc.scene.scaleFactor)
   const info = characterInfo(doc)
 
@@ -293,25 +312,98 @@ export function ScenePanel() {
         </div>
 
         <div
-          className="rounded-xl px-3 py-2 text-[12.5px] flex items-center justify-between gap-2"
+          className="rounded-xl px-3 py-2 text-[12.5px] space-y-1.5"
           style={{ background: 'var(--surface-container-high)' }}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{
-                background:
-                  depthModel.state === 'error' ? 'var(--error)' : bgJob?.state === 'done' ? '#4ade80' : 'var(--primary)',
-              }}
-            />
-            <span className="truncate">{depthStatus}</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{
+                  background:
+                    depthModel.state === 'error' ? 'var(--error)' : bgJob?.state === 'done' ? '#4ade80' : 'var(--primary)',
+                }}
+              />
+              <span className="truncate">{depthStatus}</span>
+            </div>
+            {bgDepth && (
+              <span className="mono shrink-0 text-[12px]" style={{ color: 'var(--primary)' }}>
+                {range.min.toFixed(2)}–{range.max.toFixed(2)} m
+              </span>
+            )}
           </div>
-          {bgDepth && (
-            <span className="mono shrink-0 text-[12px]" style={{ color: 'var(--primary)' }}>
-              {range.min.toFixed(2)}–{range.max.toFixed(2)} m
-            </span>
+          {(bgJob || chJob || depthModel.state === 'ready') && (
+            <div className="space-y-0.5 text-[11.5px] pt-1 border-t" style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}>
+              {bgJob && (
+                <div className="flex justify-between gap-2">
+                  <span>背景深度</span>
+                  <span className="mono">
+                    {bgJob.state === 'done'
+                      ? `推理 ${formatMs(bgJob.timings.inference)} · 前后处理 ${formatMs(bgJob.timings.prepare + bgJob.timings.post)}`
+                      : bgJob.state === 'error'
+                        ? bgJob.message
+                        : '计算中…'}
+                  </span>
+                </div>
+              )}
+              {chJob && (
+                <div className="flex justify-between gap-2">
+                  <span>立绘深度</span>
+                  <span className="mono">
+                    {chJob.state === 'done'
+                      ? `推理 ${formatMs(chJob.timings.inference)} · 前后处理 ${formatMs(chJob.timings.prepare + chJob.timings.post)}`
+                      : chJob.state === 'error'
+                        ? chJob.message
+                        : '计算中…'}
+                  </span>
+                </div>
+              )}
+              {depthModel.state === 'ready' && depthModel.info.device === 'wasm' && (
+                <div className="flex justify-between gap-2">
+                  <span>WASM 线程数</span>
+                  <span className="mono">{depthModel.info.threads}</span>
+                </div>
+              )}
+              {depthModel.state === 'ready' && depthModel.info.failures.length > 0 && (
+                <div className="text-[11px] pt-0.5" style={{ color: 'var(--tertiary)' }}>
+                  已自动回退：{depthModel.info.failures.map((f) => `${f.attempt.device}/${f.attempt.precision} (${f.message})`).join('；')}
+                </div>
+              )}
+              {depthModel.state === 'error' && depthModel.failures.length > 0 && (
+                <div className="text-[11px] pt-0.5" style={{ color: 'var(--error)' }}>
+                  尝试失败：{depthModel.failures.map((f) => `${f.attempt.device}/${f.attempt.precision}: ${f.message}`).join('；')}
+                </div>
+              )}
+            </div>
           )}
         </div>
+      </SectionCard>
+
+      {/* 调试视图控制 */}
+      <SectionCard title="调试视图">
+        <Segmented
+          value={viewMode === 'view3d' ? 'composite' : viewMode}
+          options={DEBUG_VIEW_OPTIONS}
+          onChange={setViewMode}
+          className="w-full justify-between"
+        />
+        <SliderField
+          label="调试视图叠加不透明度"
+          value={debugOverlay * 100}
+          min={0}
+          max={100}
+          step={1}
+          defaultValue={100}
+          disabled={viewMode === 'composite' || viewMode === 'view3d'}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => setDebugOverlay(v / 100)}
+        />
+        <SwitchRow
+          label="边缘对齐深度（引导滤波）"
+          description="关闭可对比模型原始输出的低分辨率深度边缘"
+          checked={debugEdgeAlign}
+          onChange={setDebugEdgeAlign}
+        />
       </SectionCard>
 
       {/* 三层相机标定（P0 自动 + P1 直观地平线/透视验证 + P2 fSpy 消失点） */}

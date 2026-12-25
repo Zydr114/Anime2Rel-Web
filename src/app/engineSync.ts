@@ -67,13 +67,15 @@ function syncAll(engine: Engine): void {
   )
 
   const debugView: DebugView =
-    ui.viewMode === 'depth' || ui.viewMode === 'normal' || ui.viewMode === 'sky' ? ui.viewMode : 'composite'
+    ui.viewMode === 'depth' || ui.viewMode === 'normal' || ui.viewMode === 'sky' || ui.viewMode === 'focus'
+      ? ui.viewMode
+      : 'composite'
   const scale = depthScaleFor(bgDepth, doc.scene.scaleFactor)
   const range = sceneRangeMeters(bgDepth, doc.scene.scaleFactor)
   engine.setDebug({
     view: debugView,
-    overlay: 1,
-    edgeAlign: true,
+    overlay: ui.debugOverlay,
+    edgeAlign: ui.debugEdgeAlign,
     depthScale: scale,
     depthRange: range,
     depthLog: depthDisplayIsLog(range),

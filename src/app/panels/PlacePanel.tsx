@@ -205,6 +205,47 @@ export function PlacePanel() {
           onChange={(autoDepthScale) => patchFusion({ autoDepthScale })}
         />
 
+        <div className="grid grid-cols-2 gap-2 pt-0.5">
+          <label className="space-y-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+            <span>水平位置 X (px)</span>
+            <input
+              type="number"
+              step={1}
+              disabled={!doc.character}
+              value={Math.round(doc.charTransform.x)}
+              onChange={(e) => {
+                const v = Number(e.target.value)
+                if (Number.isFinite(v)) setCharTransform({ x: v })
+              }}
+              className="w-full h-8 px-2.5 rounded-lg mono text-[13px] outline-none"
+              style={{
+                background: 'var(--surface-container-high)',
+                color: 'var(--on-surface)',
+                border: '1px solid var(--outline-variant)',
+              }}
+            />
+          </label>
+          <label className="space-y-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+            <span>垂直位置 Y (px)</span>
+            <input
+              type="number"
+              step={1}
+              disabled={!doc.character}
+              value={Math.round(doc.charTransform.y)}
+              onChange={(e) => {
+                const v = Number(e.target.value)
+                if (Number.isFinite(v)) setCharTransform({ y: v })
+              }}
+              className="w-full h-8 px-2.5 rounded-lg mono text-[13px] outline-none"
+              style={{
+                background: 'var(--surface-container-high)',
+                color: 'var(--on-surface)',
+                border: '1px solid var(--outline-variant)',
+              }}
+            />
+          </label>
+        </div>
+
         <div className="flex gap-2 pt-1">
           <Button
             variant="outlined"
@@ -297,8 +338,30 @@ export function PlacePanel() {
               format={(v) => `${Math.round(v * 100)}%`}
               onChange={(density) => patchOcclusion({ density })}
             />
+            <SliderField
+              label="表面纹理细节"
+              value={occ.detail}
+              min={0}
+              max={1}
+              step={0.02}
+              defaultValue={0.3}
+              disabled={!occ.enabled}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(detail) => patchOcclusion({ detail })}
+            />
             {occ.mode === 'water' && (
               <>
+                <SliderField
+                  label="水线高光"
+                  value={occ.highlight}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  defaultValue={0.3}
+                  disabled={!occ.enabled}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(highlight) => patchOcclusion({ highlight })}
+                />
                 <SliderField
                   label="水面波纹折射"
                   value={occ.ripple}
@@ -321,6 +384,42 @@ export function PlacePanel() {
                   format={(v) => `${Math.round(v * 100)}%`}
                   onChange={(reflection) => patchOcclusion({ reflection })}
                 />
+                {occ.reflection > 0 && (
+                  <>
+                    <SliderField
+                      label="倒影模糊"
+                      value={occ.reflectionBlur}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      defaultValue={0.3}
+                      disabled={!occ.enabled}
+                      format={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(reflectionBlur) => patchOcclusion({ reflectionBlur })}
+                    />
+                    <SliderField
+                      label="倒影波纹扭曲"
+                      value={occ.reflectionRipple}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      defaultValue={0.3}
+                      disabled={!occ.enabled}
+                      format={(v) => `${Math.round(v * 100)}%`}
+                      onChange={(reflectionRipple) => patchOcclusion({ reflectionRipple })}
+                    />
+                    <label className="flex items-center justify-between text-[13px] cursor-pointer">
+                      <span style={{ color: 'var(--on-surface-variant)' }}>倒影水体滤色</span>
+                      <input
+                        type="color"
+                        value={occ.waterColor}
+                        disabled={!occ.enabled}
+                        className="w-8 h-7 rounded border-0 bg-transparent cursor-pointer"
+                        onChange={(e) => patchOcclusion({ waterColor: e.target.value })}
+                      />
+                    </label>
+                  </>
+                )}
               </>
             )}
           </div>
