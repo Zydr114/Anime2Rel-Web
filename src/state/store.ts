@@ -17,7 +17,7 @@ import {
 import { EMPTY_DEPTH_EDIT, type DepthEditDoc, type DepthStroke } from '@/fusion/depthEdit'
 import { DEFAULT_FUSION, type FusionDoc, type FusionSection } from '@/fusion/model'
 import { IDENTITY_WARP, type CharWarp } from '@/fusion/warp'
-import type { LocalMask } from '@/grade/mask'
+import { MAX_MASKS, newMask, type LocalMask, type MaskPart } from '@/grade/mask'
 import {
   DEFAULT_GRADE,
   MAX_BLEND_LAYERS,
@@ -164,6 +164,12 @@ interface AppStore {
   updateBlendLayer: (id: string, patch: Partial<Omit<BlendLayer, 'id'>>, record?: boolean) => void
   removeBlendLayer: (id: string) => void
   moveBlendLayer: (id: string, dir: -1 | 1) => void
+  addMask: () => string | null
+  updateMask: (id: string, patch: Partial<Pick<LocalMask, 'enabled' | 'shape' | 'invert' | 'snap'>>, record?: boolean) => void
+  updateMaskPart: <P extends MaskPart>(id: string, part: P, patch: Partial<LocalMask[P]>, record?: boolean) => void
+  addMaskStroke: (id: string, stroke: BrushStroke) => void
+  clearMaskStrokes: (id: string) => void
+  removeMask: (id: string) => void
   patchPost: (patch: Partial<PostDoc>, record?: boolean) => void
   patchPostSection: <K extends PostSection>(section: K, patch: Partial<PostDoc[K]>, record?: boolean) => void
   applyPreset: (preset: Pick<Preset, 'grade' | 'post'>) => void
@@ -600,6 +606,62 @@ export const useApp = create<AppStore>((set, get) => ({
         true,
       )
     }),
+
+  addMask: () => {
+    const doc = get().doc
+    if (!doc.background || doc.masks.length >= MAX_MASKS) return null
+    const mask = newMask(doc.background)
+    set((s) => commitDoc(s, { ...s.doc, masks: [...s.doc.masks, mask] }, true))
+    return mask.id
+  },
+
+  updateMask: (id, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        { ...s.doc, masks: s.doc.masks.map((m) => (m.id === id ? { ...m, ...patch } : m)) },
+        record,
+      ),
+    ),
+
+  updateMaskPart: (id, part, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          masks: s.doc.masks.map((m) => (m.id === id ? { ...m, [part]: { ...m[part], ...patch } } : m)),
+        },
+        record,
+      ),
+    ),
+
+  addMaskStroke: (id, stroke) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          masks: s.doc.masks.map((m) => (m.id === id ? { ...m, strokes: [...m.strokes, stroke] } : m)),
+        },
+        true,
+      ),
+    ),
+
+  clearMaskStrokes: (id) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          masks: s.doc.masks.map((m) => (m.id === id ? { ...m, strokes: [] } : m)),
+        },
+        true,
+      ),
+    ),
+
+  removeMask: (id) =>
+    set((s) => commitDoc(s, { ...s.doc, masks: s.doc.masks.filter((m) => m.id !== id) }, true)),
 
   patchPost: (patch, record = true) =>
     set((s) => commitDoc(s, { ...s.doc, post: { ...s.doc.post, ...patch } }, record)),

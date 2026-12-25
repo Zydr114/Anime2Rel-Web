@@ -58,6 +58,7 @@ import { Button } from '@/ui/Button'
 import { CalibrationOverlay } from './CalibrationOverlay'
 import { DepthBrush } from './DepthBrush'
 import { LightOverlay } from './LightOverlay'
+import { MaskGizmo } from './MaskGizmo'
 import { RegionBrush } from './RegionBrush'
 import { View3DOverlay } from './View3DOverlay'
 import { WarpOverlay } from './WarpOverlay'
@@ -110,6 +111,7 @@ export function StageCanvas() {
   const depthColormap = useUI((s) => s.depthColormap)
   const pane = useUI((s) => s.pane)
   const postTab = useUI((s) => s.postTab)
+  const gradeTab = useUI((s) => s.gradeTab)
   const placeTool = useUI((s) => s.placeTool)
   const placeShowGuide = useUI((s) => s.placeShowGuide)
   const pickFocusMode = useUI((s) => s.pickFocusMode)
@@ -960,6 +962,11 @@ export function StageCanvas() {
 
       {/* 「融合」页面专属 2D 光源编辑器（以相机为基准平滑拖拽） */}
       {pane === 'fusion' && viewMode === 'composite' && <LightOverlay view={view} />}
+
+      {/* 「后期 → 调色 → 局部」页面专属局部调整蒙版画布控件（椭圆 / 线性渐变 / 画笔） */}
+      {pane === 'post' && postTab === 'grade' && gradeTab === 'local' && viewMode === 'composite' && (
+        <MaskGizmo view={view} passThrough={spaceHeld} />
+      )}
 
       {/* 「后期 → 后处理」对焦点十字标记 */}
       {focusMarker && (

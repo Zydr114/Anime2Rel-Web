@@ -1,10 +1,11 @@
 /** 工作台界面交互状态（5 分区自由导航、调色页签、画布工具、视图模式、主题与自动保存反馈）。 */
 import { create } from 'zustand'
 import { DEFAULT_DEPTH_COLORMAP, isDepthColormapId, type DepthColormapId } from '@/spatial/depthColormap'
+import type { BrushTool } from './regions'
 
 export type WorkbenchPane = 'scene' | 'place' | 'fusion' | 'post' | 'settings'
 export type PostSubTab = 'lens' | 'grade'
-export type GradeSubTab = 'basic' | 'style' | 'curves' | 'presets'
+export type GradeSubTab = 'basic' | 'local' | 'style' | 'curves' | 'presets'
 export type PlaceTool = 'transform' | 'ground' | 'perspective' | 'mesh' | 'depth' | 'region'
 export type ViewportMode = 'composite' | 'depth' | 'normal' | 'sky' | 'focus' | 'view3d'
 export type ThemePreset = 'champagne-film' | 'studio-neutral' | 'photo-dynamic' | 'sky-teal'
@@ -77,6 +78,10 @@ interface UIStore {
   placeShowGuide: boolean
   debugOverlay: number
   debugEdgeAlign: boolean
+  selectedMaskId: string | null
+  showMaskOverlay: boolean
+  maskBrushTool: BrushTool
+  maskBrushSize: number
   exportOpen: boolean
   themePreset: ThemePreset
   colorMode: ColorMode
@@ -106,6 +111,10 @@ interface UIStore {
   setPlaceShowGuide: (show: boolean) => void
   setDebugOverlay: (overlay: number) => void
   setDebugEdgeAlign: (edgeAlign: boolean) => void
+  setSelectedMaskId: (id: string | null) => void
+  setShowMaskOverlay: (show: boolean) => void
+  setMaskBrushTool: (tool: BrushTool) => void
+  setMaskBrushSize: (size: number) => void
   setExportOpen: (open: boolean) => void
   setThemePreset: (preset: ThemePreset) => void
   setColorMode: (mode: ColorMode) => void
@@ -143,6 +152,10 @@ export const useUI = create<UIStore>((set) => ({
   placeShowGuide: false,
   debugOverlay: 1,
   debugEdgeAlign: true,
+  selectedMaskId: null,
+  showMaskOverlay: false,
+  maskBrushTool: 'brush',
+  maskBrushSize: 80,
   exportOpen: false,
   themePreset: 'champagne-film',
   colorMode: 'dark',
@@ -175,6 +188,10 @@ export const useUI = create<UIStore>((set) => ({
   setPlaceShowGuide: (placeShowGuide) => set({ placeShowGuide }),
   setDebugOverlay: (debugOverlay) => set({ debugOverlay }),
   setDebugEdgeAlign: (debugEdgeAlign) => set({ debugEdgeAlign }),
+  setSelectedMaskId: (selectedMaskId) => set({ selectedMaskId }),
+  setShowMaskOverlay: (showMaskOverlay) => set({ showMaskOverlay }),
+  setMaskBrushTool: (maskBrushTool) => set({ maskBrushTool }),
+  setMaskBrushSize: (maskBrushSize) => set({ maskBrushSize }),
   setExportOpen: (exportOpen) => set({ exportOpen }),
   setThemePreset: (themePreset) => set({ themePreset }),
   setColorMode: (colorMode) => set({ colorMode }),

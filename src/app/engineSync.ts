@@ -85,6 +85,16 @@ function syncAll(engine: Engine): void {
     metricOverlay: debugView === 'depth' && isMetricDepth(bgDepth),
   })
 
+  const maskOverlay =
+    ui.pane === 'post' &&
+    ui.postTab === 'grade' &&
+    ui.gradeTab === 'local' &&
+    ui.showMaskOverlay &&
+    ui.viewMode === 'composite' &&
+    ui.selectedMaskId
+      ? doc.masks.findIndex((m) => m.id === ui.selectedMaskId)
+      : -1
+
   const compare = !ui.comparing ? 'off' : ui.pane === 'post' ? 'grade' : 'raw'
   engine.setDisplay({
     compare,
@@ -93,7 +103,7 @@ function syncAll(engine: Engine): void {
     original: false,
     relief: ui.pane === 'place' && ui.placeTool === 'depth' && ui.viewMode === 'composite',
     distortion: ui.pane === 'post' && ui.viewMode === 'composite',
-    maskOverlay: -1,
+    maskOverlay,
     hideCharacter: ui.pane === 'scene',
   })
 }

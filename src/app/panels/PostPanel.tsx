@@ -47,6 +47,7 @@ import { SelectField } from '@/ui/SelectField'
 import { SliderField } from '@/ui/SliderField'
 import { SwitchRow } from '@/ui/SwitchRow'
 import { FlareSection } from './FlareSection'
+import { LocalSections } from './LocalSections'
 import { PresetSections } from './PresetSections'
 
 const SUB_TABS: readonly { value: PostSubTab; label: string }[] = [
@@ -55,9 +56,10 @@ const SUB_TABS: readonly { value: PostSubTab; label: string }[] = [
 ]
 
 const GRADE_SUB_TABS: readonly { value: GradeSubTab; label: string }[] = [
-  { value: 'style', label: '色轮风格' },
+  { value: 'style', label: '风格' },
   { value: 'basic', label: '基础' },
-  { value: 'curves', label: '曲线HSL' },
+  { value: 'local', label: '局部' },
+  { value: 'curves', label: '曲线' },
   { value: 'presets', label: '预设' },
 ]
 
@@ -878,6 +880,7 @@ function GradeTab() {
       <Segmented value={gradeTab} options={GRADE_SUB_TABS} onChange={setGradeTab} className="w-full justify-between" />
       {gradeTab === 'style' && <StyleGradeSubTab />}
       {gradeTab === 'basic' && <BasicGradeSubTab level={level} setLevel={setLevel} />}
+      {gradeTab === 'local' && <LocalSections />}
       {gradeTab === 'curves' && <CurvesHslSubTab level={level} setLevel={setLevel} />}
       {gradeTab === 'presets' && <PresetSections />}
     </div>
