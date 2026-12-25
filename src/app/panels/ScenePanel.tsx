@@ -12,6 +12,7 @@ import { reestimate, refitBackgroundFocal } from '@/depth/service'
 import { characterHeight, characterMeters } from '@/fusion/placement'
 import {
   defaultVanishingLines,
+  GUIDE_SCALE_RANGE,
   measureScaleRuler,
   solveVanishingLines,
   type VanishingError,
@@ -36,6 +37,7 @@ import { useUI, type ViewportMode } from '@/state/ui'
 import { Button } from '@/ui/Button'
 import { SectionCard } from '@/ui/SectionCard'
 import { Segmented } from '@/ui/Segmented'
+import { SelectField } from '@/ui/SelectField'
 import { SliderField } from '@/ui/SliderField'
 import { SwitchRow } from '@/ui/SwitchRow'
 
@@ -47,10 +49,12 @@ const METHOD_OPTIONS: readonly { value: CalibrationMethod; label: string }[] = [
 ]
 
 const OVERLAY_OPTIONS: readonly { value: CalibrationOverlay; label: string }[] = [
-  { value: 'none', label: '关' },
+  { value: 'none', label: '关闭' },
   { value: 'horizon', label: '地平线' },
-  { value: 'grid', label: '透视网格' },
-  { value: 'cube', label: '参考方盒' },
+  { value: 'grid', label: '地面透视网格' },
+  { value: 'wallX', label: 'X 竖直墙面网格' },
+  { value: 'wallZ', label: 'Z 竖直墙面网格' },
+  { value: 'cube', label: '3D 参考方盒' },
 ]
 
 const SECOND_AXIS_OPTIONS: readonly { value: LineSecondAxis; label: string }[] = [
@@ -114,6 +118,10 @@ export function ScenePanel() {
   const setDebugOverlay = useUI((s) => s.setDebugOverlay)
   const debugEdgeAlign = useUI((s) => s.debugEdgeAlign)
   const setDebugEdgeAlign = useUI((s) => s.setDebugEdgeAlign)
+  const guideScale = useUI((s) => s.guideScale)
+  const setGuideScale = useUI((s) => s.setGuideScale)
+  const guideDim = useUI((s) => s.guideDim)
+  const setGuideDim = useUI((s) => s.setGuideDim)
 
   const bg = doc.background
   const bgDepth = getDepthResult(bg?.id)
@@ -417,20 +425,35 @@ export function ScenePanel() {
       >
         <Segmented value={doc.scene.calibrationMethod} options={METHOD_OPTIONS} onChange={handleSelectMethod} className="w-full justify-between" />
 
-        <div className="space-y-1.5 pt-0.5">
-          <div className="flex items-center justify-between text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>
-            <span>透视校验层</span>
-            {(doc.scene.guideOverlay === 'grid' || doc.scene.guideOverlay === 'cube') && (
-              <span className="text-[11px]" style={{ color: 'var(--primary)' }}>
-                画布内可直接拖动位置与旋转
-              </span>
-            )}
-          </div>
-          <Segmented
+        <div className="space-y-2 pt-0.5">
+          <SelectField
+            label="透视参考形状"
             value={doc.scene.guideOverlay}
             options={OVERLAY_OPTIONS}
             onChange={(guideOverlay) => patchScene({ guideOverlay })}
-            className="w-full justify-between"
+          />
+          {doc.scene.guideOverlay !== 'none' && doc.scene.guideOverlay !== 'horizon' && (
+            <>
+              <SliderField
+                label="参考形状大小倍率"
+                value={guideScale}
+                min={GUIDE_SCALE_RANGE[0]}
+                max={GUIDE_SCALE_RANGE[1]}
+                step={0.05}
+                defaultValue={1}
+                format={(v) => `${v.toFixed(2)}×`}
+                onChange={setGuideScale}
+              />
+              <p className="text-[11.5px] m-0" style={{ color: 'var(--primary)' }}>
+                提示：在画布内可直接拖动网格/方盒原点贴合任意表面，拖动旋转点调整偏航。
+              </p>
+            </>
+          )}
+          <SwitchRow
+            label="压暗背景便于观察参考线"
+            checked={guideDim}
+            disabled={doc.scene.guideOverlay === 'none' && doc.scene.calibrationMethod === 'auto'}
+            onChange={setGuideDim}
           />
         </div>
 
@@ -581,7 +604,10 @@ export function ScenePanel() {
           onChange={(deg) => patchScene({ roll: (deg * Math.PI) / 180, poseAuto: false })}
         />
 
-        {doc.scene.guideOverlay === 'grid' || doc.scene.guideOverlay === 'cube' ? (
+        {doc.scene.guideOverlay === 'grid' ||
+        doc.scene.guideOverlay === 'wallX' ||
+        doc.scene.guideOverlay === 'wallZ' ||
+        doc.scene.guideOverlay === 'cube' ? (
           <SliderField
             label="参考网格偏航（Yaw）"
             value={(doc.scene.yaw * 180) / Math.PI}

@@ -23,16 +23,21 @@ import { importFiles, pickFiles } from '@/app/importer'
 import { Engine } from '@/engine/Engine'
 import { focusPoint } from '@/focus/params'
 import { characterBox, characterGround, characterUV } from '@/fusion/placement'
+import { MAX_LIGHTS, newDirectionalLight, newPointLight } from '@/lighting/model'
 import { computeBallPreview } from '@/lighting/preview'
-import { pickAlpha, sampleDepth } from '@/lighting/sampling'
-import { buildSceneLayout, type SceneLayout } from '@/scene3d/layout'
+import { pickAlpha, pickColor, sampleDepth } from '@/lighting/sampling'
+import { planeHit } from '@/scene3d/drag'
+import { buildSceneLayout, characterPlacementFromWorldGround, lampFromWorld, type SceneLayout } from '@/scene3d/layout'
+import { pickSurface, skyPixel, surfaceModel } from '@/scene3d/pick'
 import {
   cameraProjection,
   defaultOrbit,
+  directionToCamera,
   ORBIT_PITCH_LIMIT,
   orbitFromCamera,
   orbitProjection,
   presetOrbit,
+  screenRay,
   type OrbitCamera,
   type Projection,
   type View3dPreset,
@@ -69,6 +74,7 @@ type DragState =
   | { kind: 'ground' }
   | { kind: 'orbit'; startX: number; startY: number; yaw: number; pitch: number }
   | { kind: 'orbitPan'; startX: number; startY: number; target: [number, number, number] }
+  | { kind: 'char3d'; planeY: number; heightMeters: number; offsetWorld: [number, number, number] }
 
 export function StageCanvas() {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -88,6 +94,7 @@ export function StageCanvas() {
   const [cameraView, setCameraView] = useState(false)
   const [showPip, setShowPip] = useState(true)
   const [orbit, setOrbit] = useState<OrbitCamera | null>(null)
+  const [hoverChar3d, setHoverChar3d] = useState(false)
 
   const doc = useApp((s) => s.doc)
   const engine = useEngine((s) => s.engine)
@@ -97,8 +104,10 @@ export function StageCanvas() {
   const pane = useUI((s) => s.pane)
   const postTab = useUI((s) => s.postTab)
   const placeTool = useUI((s) => s.placeTool)
+  const placeShowGuide = useUI((s) => s.placeShowGuide)
   const pickFocusMode = useUI((s) => s.pickFocusMode)
   const selectedLightId = useLighting((s) => s.selectedId)
+  const lightTool = useLighting((s) => s.tool)
   const showBall = useLighting((s) => s.showBall)
   const depthVersion = useDepth((s) => s.resultsVersion)
   useFusion((s) => s.character)
@@ -395,8 +404,77 @@ export function StageCanvas() {
     const sy = e.clientY - r.top
     e.currentTarget.setPointerCapture(e.pointerId)
 
-    // 3D 视口轨道/平移控制
+    // 3D 视口：摆放页直接点中立绘本体沿地面拖动、融合页点击表面放灯/吸管取色、其余轨道/平移
     if (viewMode === 'view3d') {
+      if (scene3dState && e.button === 0 && !e.shiftKey && !spaceRef.current) {
+        const ray = screenRay(scene3dState.projection, { x: sx, y: sy })
+        const chDepth = getDepthResult(doc.character?.id)
+        const model = surfaceModel(doc, scene3dState.layout.scale, scene3dState.layout.gridY, bgDepth, chDepth, characterInfo(doc))
+        const hit = model ? pickSurface(model, ray, 0.02 * scene3dState.layout.reference, 80 * scene3dState.layout.reference) : null
+
+        // 摆放页：点击立绘本体直接沿接地水平面拖动
+        if (pane === 'place' && hit?.on === 'character' && scene3dState.layout.character) {
+          const planeY = scene3dState.layout.character.groundWorld[1]
+          const groundHit = planeHit(ray, [0, planeY, 0], [0, 1, 0])
+          if (groundHit) {
+            useApp.getState().beginGesture()
+            const g = scene3dState.layout.character.groundWorld
+            dragRef.current = {
+              kind: 'char3d',
+              planeY,
+              heightMeters: scene3dState.layout.character.heightMeters,
+              offsetWorld: [g[0] - groundHit[0], 0, g[2] - groundHit[2]],
+            }
+            return
+          }
+        }
+
+        // 融合页：放灯 / 吸管工具或按住 Ctrl 点击表面放灯
+        const curLightTool = useLighting.getState().tool
+        if (pane === 'fusion' && (curLightTool !== 'select' || e.ctrlKey)) {
+          const action = curLightTool === 'select' ? 'add' : curLightTool
+          const app = useApp.getState()
+          if (action === 'add') {
+            if (app.doc.lighting.lights.length >= MAX_LIGHTS) {
+              useUI.getState().notify(`最多只能添加 ${MAX_LIGHTS} 盏光源`, 'warn')
+            } else if (hit) {
+              // 稍微沿视线朝相机退一点，避免贴在表面内部被自阴影遮挡
+              const lift = 0.06 * scene3dState.layout.reference
+              const posWorld: [number, number, number] = [
+                hit.point[0] - ray.dir[0] * lift,
+                hit.point[1] - ray.dir[1] * lift,
+                hit.point[2] - ray.dir[2] * lift,
+              ]
+              const mapped = lampFromWorld(app.doc.scene, doc.background, scene3dState.layout.scale, posWorld)
+              if (mapped) {
+                const zM = sceneDepth(mapped.depth, scene3dState.layout.scale)
+                const light = newPointLight(mapped, 1.1, Number(clamp(zM * 0.45, 0.8, 5).toFixed(2)))
+                app.addLight(light)
+                useLighting.getState().select(light.id)
+                useUI.getState().notify('已在 3D 表面放置点光源')
+              }
+            } else {
+              const dir = directionToCamera(app.doc.scene, ray.dir)
+              const light = newDirectionalLight(0.85)
+              light.direction = dir
+              app.addLight(light)
+              useLighting.getState().select(light.id)
+              useUI.getState().notify('已按 3D 视线方向添加太阳方向光')
+            }
+          } else if (action === 'pick') {
+            const pt = hit?.doc ?? skyPixel(app.doc.scene, doc.background, ray.dir)
+            const targetId = useLighting.getState().selectedId ?? app.doc.lighting.lights[0]?.id ?? null
+            const color = pt && targetId ? pickColor(doc.background.id, pt, doc.background) : null
+            if (targetId && color) {
+              app.updateLight(targetId, { color, kelvin: null })
+              useUI.getState().notify('已从 3D 场景吸取光色')
+            }
+          }
+          useLighting.getState().setTool('select')
+          return
+        }
+      }
+
       if (cameraViewRef.current && scene3dState) {
         orbitRef.current = orbitFromCamera(scene3dState.projection, scene3dState.layout.target)
         cameraViewRef.current = false
@@ -533,7 +611,34 @@ export function StageCanvas() {
     }
 
     const drag = dragRef.current
+    if (!drag && viewMode === 'view3d' && pane === 'place' && scene3dState && doc.character) {
+      const ray = screenRay(scene3dState.projection, { x: sx, y: sy })
+      const chDepth = getDepthResult(doc.character.id)
+      const model = surfaceModel(doc, scene3dState.layout.scale, scene3dState.layout.gridY, bgDepth, chDepth, characterInfo(doc))
+      const hit = model ? pickSurface(model, ray, 0.02 * scene3dState.layout.reference, 80 * scene3dState.layout.reference) : null
+      const over = hit?.on === 'character'
+      if (over !== hoverChar3d) setHoverChar3d(over)
+      return
+    } else if (hoverChar3d && (viewMode !== 'view3d' || pane !== 'place')) {
+      setHoverChar3d(false)
+    }
     if (!drag || !doc.background) return
+
+    if (drag.kind === 'char3d' && scene3dState) {
+      const hit = planeHit(screenRay(scene3dState.projection, { x: sx, y: sy }), [0, drag.planeY, 0], [0, 1, 0])
+      if (!hit) return
+      const app = useApp.getState()
+      const targetGround: [number, number, number] = [
+        hit[0] + drag.offsetWorld[0],
+        drag.planeY,
+        hit[2] + drag.offsetWorld[2],
+      ]
+      const res = characterPlacementFromWorldGround(app.doc, targetGround, drag.heightMeters, characterInfo(app.doc)?.bbox)
+      if (!res) return
+      app.setCharTransform({ x: res.x, y: res.y, scale: res.scale }, false)
+      app.patchFusion({ depthMeters: res.depthMeters }, false)
+      return
+    }
 
     if (drag.kind === 'pan') {
       applyView({ ...viewRef.current, panX: drag.panX + (sx - drag.startX), panY: drag.panY + (sy - drag.startY) })
@@ -610,7 +715,7 @@ export function StageCanvas() {
     if (!dragRef.current) return
     const k = dragRef.current.kind
     dragRef.current = null
-    if (k === 'char' || k === 'scale' || k === 'rotate' || k === 'ground') {
+    if (k === 'char' || k === 'scale' || k === 'rotate' || k === 'ground' || k === 'char3d') {
       useApp.getState().endGesture()
     }
   }
@@ -654,7 +759,13 @@ export function StageCanvas() {
           pickFocusMode || activePlaceTool === 'ground'
             ? 'crosshair'
             : viewMode === 'view3d'
-              ? 'grab'
+              ? pane === 'fusion' && lightTool === 'add'
+                ? 'copy'
+                : pane === 'fusion' && lightTool === 'pick'
+                  ? 'crosshair'
+                  : hoverChar3d
+                    ? 'move'
+                    : 'grab'
               : viewMode === 'depth' || viewMode === 'normal'
                 ? 'crosshair'
                 : 'default',
@@ -720,8 +831,11 @@ export function StageCanvas() {
         </div>
       )}
 
-      {/* 「场景」页面专属交互式相机标定层（地平线 / 透视网格 / 参考立方体 / fSpy 消失线 / 物理标尺） */}
+      {/* 「场景」页面专属交互式相机标定层；「摆放」页开启参考形状时以 guideOnly 模式叠加 */}
       {pane === 'scene' && viewMode === 'composite' && doc.background && <CalibrationOverlay view={view} viewport={viewport} />}
+      {pane === 'place' && placeShowGuide && viewMode === 'composite' && doc.background && (
+        <CalibrationOverlay view={view} viewport={viewport} guideOnly />
+      )}
 
       {/* 四角透视 / 网格变形控件 */}
       {viewMode === 'composite' && doc.character && (activePlaceTool === 'perspective' || activePlaceTool === 'mesh') && (

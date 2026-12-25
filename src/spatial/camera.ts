@@ -14,7 +14,7 @@ import type { Homography } from '@/fusion/warp'
 
 export type FovSource = 'default' | 'exif' | 'moge' | 'vanishing' | 'manual'
 export type CalibrationMethod = 'auto' | 'horizon' | 'lines' | 'ruler'
-export type CalibrationOverlay = 'none' | 'horizon' | 'grid' | 'cube'
+export type CalibrationOverlay = 'none' | 'horizon' | 'grid' | 'wallX' | 'wallZ' | 'cube'
 export type LineSecondAxis = 'horizontal' | 'vertical'
 
 /** 线段两端（文档归一化 UV [0..1]） */

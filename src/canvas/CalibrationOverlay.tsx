@@ -15,6 +15,7 @@ import {
   orientationFromHorizon,
   projectHolographicGrid,
   projectInteractiveCube,
+  projectWallGrid,
   solveVanishingLines,
   type InteractiveCubeFace,
   type ProjectedLine,
@@ -24,10 +25,13 @@ import { getAsset } from '@/state/assets'
 import { getDepthResult, useDepth } from '@/state/depth'
 import { characterInfo } from '@/state/fusion'
 import { useApp } from '@/state/store'
+import { useUI } from '@/state/ui'
 
 interface CalibrationOverlayProps {
   view: ViewTransform
   viewport: Size
+  /** 仅显示透视参考形状（用于「摆放」页面核验立绘透视，不显示标定地平线/消失线/标尺） */
+  guideOnly?: boolean
 }
 
 type DragTarget =
@@ -136,8 +140,10 @@ function MagnifierLoupe({ assetId, docPoint, screenPoint, viewport }: { assetId:
   )
 }
 
-export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) {
+export function CalibrationOverlay({ view, viewport, guideOnly = false }: CalibrationOverlayProps) {
   const doc = useApp((s) => s.doc)
+  const guideScale = useUI((s) => s.guideScale)
+  const guideDim = useUI((s) => s.guideDim)
   useDepth((s) => s.resultsVersion)
   const dragRef = useRef<DragTarget | null>(null)
   const [loupe, setLoupe] = useState<{ doc: Point; screen: Point } | null>(null)
@@ -155,7 +161,7 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
 
   const defaultAnchorDoc = doc.character ? characterGround(doc, bg, info?.bbox) : { x: bg.width * 0.5, y: bg.height * 0.78 }
   const activeAnchorDoc =
-    guideAnchorUv && guideAnchorUv.bgId === bg.id
+    !guideOnly && guideAnchorUv && guideAnchorUv.bgId === bg.id
       ? { x: guideAnchorUv.uv.x * bg.width, y: guideAnchorUv.uv.y * bg.height }
       : defaultAnchorDoc
 
@@ -165,8 +171,8 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
     return { x: e.clientX - r.left, y: e.clientY - r.top }
   }
 
-  // 1. 地平线：仅在「地平线」交互模式或校验层显式选为「地平线」时显示，切换其他模式自动消失
-  const showHorizonLine = method === 'horizon' || overlay === 'horizon'
+  // 1. 地平线：仅在「场景」页面的地平线交互模式或校验层显式选为地平线时显示
+  const showHorizonLine = !guideOnly && (method === 'horizon' || overlay === 'horizon')
   const h = horizonLine(scene, bg)
   const hSpan = Math.max(bg.width, bg.height) * 1.6
   const hLeft = docToScreen(view, { x: h.point.x - h.dir.x * hSpan, y: h.point.y - h.dir.y * hSpan })
@@ -177,13 +183,17 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
   const hRotL = docToScreen(view, { x: h.point.x - h.dir.x * rotDistDoc, y: h.point.y - h.dir.y * rotDistDoc })
   const hRotR = docToScreen(view, { x: h.point.x + h.dir.x * rotDistDoc, y: h.point.y + h.dir.y * rotDistDoc })
 
-  // 2. 全息地平面透视网格 & 可拖动 3D 参考方盒
-  const holoGrid = overlay === 'grid' ? projectHolographicGrid(scene, bg, bgDepth, activeAnchorDoc) : null
-  const cubeData = overlay === 'cube' ? projectInteractiveCube(scene, bg, bgDepth, activeAnchorDoc) : null
+  // 2. 全息地平面透视网格、竖直 X/Z 墙面网格与可拖动 3D 参考方盒
+  const holoGrid = overlay === 'grid' ? projectHolographicGrid(scene, bg, bgDepth, activeAnchorDoc, guideScale) : null
+  const wallGrid =
+    overlay === 'wallX' || overlay === 'wallZ'
+      ? projectWallGrid(scene, bg, bgDepth, overlay === 'wallX' ? 'x' : 'z', activeAnchorDoc, guideScale)
+      : null
+  const cubeData = overlay === 'cube' ? projectInteractiveCube(scene, bg, bgDepth, activeAnchorDoc, guideScale) : null
 
   // 3. fSpy 消失点平行线
   const activeLines: VanishingLines | null =
-    method === 'lines' ? (scene.lines ?? defaultVanishingLines(scene, 'horizontal', scene.fovSource === 'exif')) : null
+    !guideOnly && method === 'lines' ? (scene.lines ?? defaultVanishingLines(scene, 'horizontal', scene.fovSource === 'exif')) : null
   const vpSolution = activeLines ? solveVanishingLines(activeLines, bg, scene.fovDeg) : null
   const vpGroups = activeLines
     ? [
@@ -198,7 +208,7 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
     : []
 
   // 4. 物理参考标尺
-  const activeRuler: ScaleRuler | null = method === 'ruler' ? (scene.ruler ?? DEFAULT_RULER) : null
+  const activeRuler: ScaleRuler | null = !guideOnly && method === 'ruler' ? (scene.ruler ?? DEFAULT_RULER) : null
   const rulerMeasure = activeRuler ? measureScaleRuler(activeRuler, bgDepth, bg, scene) : null
   const uvToScreen = (uv: Point) => docToScreen(view, { x: uv.x * bg.width, y: uv.y * bg.height })
   const rulerScreen = activeRuler
@@ -379,13 +389,27 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
 
   const holoOriginScr = holoGrid?.originDoc ? docToScreen(view, holoGrid.originDoc) : null
   const holoYawScr = holoGrid?.yawHandleDoc ? docToScreen(view, holoGrid.yawHandleDoc) : null
+  const wallOriginScr = wallGrid?.originDoc ? docToScreen(view, wallGrid.originDoc) : null
+  const wallYawScr = wallGrid?.yawHandleDoc ? docToScreen(view, wallGrid.yawHandleDoc) : null
   const cubeBaseScr = cubeData?.baseCenterDoc ? docToScreen(view, cubeData.baseCenterDoc) : null
   const cubeYawScr = cubeData?.yawHandleDoc ? docToScreen(view, cubeData.yawHandleDoc) : null
   const cubeTopLabelScr = cubeData?.topLabelDoc ? docToScreen(view, cubeData.topLabelDoc) : null
+  const docTL = docToScreen(view, { x: 0, y: 0 })
+  const docBR = docToScreen(view, { x: bg.width, y: bg.height })
+  const showDimLayer = !guideOnly && guideDim && (overlay !== 'none' || method !== 'auto')
 
   return (
     <>
       <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible z-10">
+        {showDimLayer && (
+          <rect
+            x={docTL.x}
+            y={docTL.y}
+            width={Math.max(0, docBR.x - docTL.x)}
+            height={Math.max(0, docBR.y - docTL.y)}
+            fill="rgba(0,0,0,0.42)"
+          />
+        )}
         <defs>
           <filter id="cal-glow" x="-20%" y="-20%" width="140%" height="140%">
             <feGaussianBlur stdDeviation="2.2" result="blur" />
@@ -464,7 +488,7 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
             })}
 
             {/* 可拖拽网格原点（拖动贴合场景任意 3D 表面，双击复位） */}
-            {holoOriginScr && (
+            {!guideOnly && holoOriginScr && (
               <g
                 transform={`translate(${holoOriginScr.x} ${holoOriginScr.y})`}
                 className="pointer-events-auto cursor-move"
@@ -487,7 +511,7 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
             )}
 
             {/* 可拖拽偏航旋转手柄 */}
-            {holoYawScr && holoGrid.originDoc && (
+            {!guideOnly && holoYawScr && holoGrid.originDoc && (
               <g
                 transform={`translate(${holoYawScr.x} ${holoYawScr.y})`}
                 className="pointer-events-auto cursor-grab"
@@ -506,10 +530,73 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
           </g>
         )}
 
+        {/* 竖直墙面透视网格（X-Y / Z-Y） */}
+        {wallGrid && (
+          <g>
+            {wallGrid.lines.map((l, idx) => {
+              const a = docToScreen(view, l.a)
+              const b = docToScreen(view, l.b)
+              const axis = l.axis ?? 'grid'
+              const isPrimaryAxis = axis === 'x' || axis === 'y' || axis === 'z'
+              return (
+                <line
+                  key={idx}
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke={GRID_STROKE[axis]}
+                  strokeWidth={isPrimaryAxis ? 2.2 : 1.25}
+                  strokeOpacity={l.opacity ?? 0.68}
+                  strokeLinecap="round"
+                  filter={isPrimaryAxis ? 'url(#cal-glow)' : undefined}
+                />
+              )
+            })}
+            {!guideOnly && wallOriginScr && (
+              <g
+                transform={`translate(${wallOriginScr.x} ${wallOriginScr.y})`}
+                className="pointer-events-auto cursor-move"
+                onPointerDown={handleGuideMoveDown}
+                onPointerMove={onMove}
+                onPointerUp={onUp}
+                onPointerCancel={onUp}
+                onDoubleClick={() => setGuideAnchorUv(null)}
+              >
+                <circle r={20} fill="transparent" />
+                <circle r={12} fill="rgba(201,169,110,0.16)" stroke="#f0d39a" strokeWidth={1.4} strokeDasharray="3 2" />
+                <circle r={5} fill="#c9a96e" stroke="#fff" strokeWidth={1.8} />
+                <g transform="translate(0 22)">
+                  <rect x={-56} y={-9} width={112} height={18} rx={9} fill="rgba(16,15,14,0.82)" stroke="rgba(201,169,110,0.55)" strokeWidth={1} />
+                  <text x={0} y={3.5} textAnchor="middle" fill="#f4e2be" fontSize={10} fontFamily="var(--font-mono)">
+                    {wallGrid.axis.toUpperCase()}墙 · 格 {wallGrid.stepMeters}m
+                  </text>
+                </g>
+              </g>
+            )}
+            {!guideOnly && wallYawScr && wallGrid.originDoc && (
+              <g
+                transform={`translate(${wallYawScr.x} ${wallYawScr.y})`}
+                className="pointer-events-auto cursor-grab"
+                onPointerDown={(e) => handleGuideYawDown(e, wallGrid.originDoc!)}
+                onPointerMove={onMove}
+                onPointerUp={onUp}
+                onPointerCancel={onUp}
+              >
+                <circle r={15} fill="transparent" />
+                <circle r={6} fill={wallGrid.axis === 'x' ? '#ff7a7a' : '#60a5fa'} stroke="#fff" strokeWidth={1.8} filter="url(#cal-glow)" />
+                <text x={10} y={3.5} fill="#f4e2be" fontSize={10} fontFamily="var(--font-mono)" style={{ textShadow: '0 1px 4px rgba(0,0,0,0.9)' }}>
+                  旋转
+                </text>
+              </g>
+            )}
+          </g>
+        )}
+
         {/* 可拖动深度感知 3D 参考立方体 */}
         {cubeData && (
           <g>
-            {/* 半透明立体面片（点击任意面即可在 3D 场景表面自由拖动方盒） */}
+            {/* 半透明立体面片（场景页可点击拖动，摆放页仅作视觉参考不拦立绘拖拽） */}
             {cubeData.faces.map((f, i) => {
               const pts = f.points
                 .map((p) => {
@@ -522,12 +609,12 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
                   key={i}
                   points={pts}
                   fill={CUBE_FACE_FILL[f.kind]}
-                  className="pointer-events-auto cursor-move"
-                  onPointerDown={handleGuideMoveDown}
-                  onPointerMove={onMove}
-                  onPointerUp={onUp}
-                  onPointerCancel={onUp}
-                  onDoubleClick={() => setGuideAnchorUv(null)}
+                  className={guideOnly ? 'pointer-events-none' : 'pointer-events-auto cursor-move'}
+                  onPointerDown={guideOnly ? undefined : handleGuideMoveDown}
+                  onPointerMove={guideOnly ? undefined : onMove}
+                  onPointerUp={guideOnly ? undefined : onUp}
+                  onPointerCancel={guideOnly ? undefined : onUp}
+                  onDoubleClick={guideOnly ? undefined : () => setGuideAnchorUv(null)}
                 />
               )
             })}
@@ -565,7 +652,7 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
             )}
 
             {/* 底面中心拖动手柄 */}
-            {cubeBaseScr && (
+            {!guideOnly && cubeBaseScr && (
               <g
                 transform={`translate(${cubeBaseScr.x} ${cubeBaseScr.y})`}
                 className="pointer-events-auto cursor-move"
@@ -581,7 +668,7 @@ export function CalibrationOverlay({ view, viewport }: CalibrationOverlayProps) 
             )}
 
             {/* 偏航旋转手柄 */}
-            {cubeYawScr && cubeData.baseCenterDoc && (
+            {!guideOnly && cubeYawScr && cubeData.baseCenterDoc && (
               <g
                 transform={`translate(${cubeYawScr.x} ${cubeYawScr.y})`}
                 className="pointer-events-auto cursor-grab"

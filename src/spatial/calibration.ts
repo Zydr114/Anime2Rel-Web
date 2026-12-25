@@ -341,6 +341,8 @@ function referenceAnchor3D(
   return { origin, depthMeters: z, unitMeters }
 }
 
+export const GUIDE_SCALE_RANGE: readonly [number, number] = [0.25, 4]
+
 /**
  * 全息渐隐无限地平面透视网格：
  * - 向四周延展的大尺度主/次米制地平面网格（近平面精确裁剪 + 按距中心物理距离平滑淡出）；
@@ -352,10 +354,12 @@ export function projectHolographicGrid(
   size: Size,
   depth: DepthResult | undefined,
   anchorDoc?: Point | null,
+  guideScale = 1,
 ): HolographicGridData {
   const { origin, depthMeters, unitMeters } = referenceAnchor3D(scene, size, depth, anchorDoc)
   const { x, y, z } = sceneAxes(scene)
-  const step = unitMeters
+  const scaleMul = clamp(guideScale, GUIDE_SCALE_RANGE[0], GUIDE_SCALE_RANGE[1])
+  const step = Number((unitMeters * scaleMul).toPrecision(2))
   const halfMajor = 7
   const maxR = halfMajor * step
   const segCount = 7
@@ -446,6 +450,80 @@ export function projectSceneGrid(
   return projectHolographicGrid(scene, size, depth, anchorDoc).lines
 }
 
+export interface WallGridData {
+  lines: ProjectedLine[]
+  originDoc: Point | null
+  yawHandleDoc: Point | null
+  originDepthM: number
+  stepMeters: number
+  axis: 'x' | 'z'
+}
+
+/**
+ * 竖直墙面透视网格（沿 X-Y 或 Z-Y 平面竖立在接地点上），用于核验建筑墙面、门框、橱窗的竖直透视。
+ */
+export function projectWallGrid(
+  scene: Pick<SceneSpatialDoc, 'fovDeg' | 'pitch' | 'roll' | 'yaw' | 'scaleFactor'>,
+  size: Size,
+  depth: DepthResult | undefined,
+  wallAxis: 'x' | 'z',
+  anchorDoc?: Point | null,
+  guideScale = 1,
+): WallGridData {
+  const { origin, depthMeters, unitMeters } = referenceAnchor3D(scene, size, depth, anchorDoc)
+  const { x, y, z } = sceneAxes(scene)
+  const scaleMul = clamp(guideScale, GUIDE_SCALE_RANGE[0], GUIDE_SCALE_RANGE[1])
+  const step = Number((unitMeters * scaleMul).toPrecision(2))
+  const horiz = wallAxis === 'x' ? x : z
+  const ortho = wallAxis === 'x' ? z : x
+  const halfW = 5
+  const heightCells = 4
+  const maxW = halfW * step
+  const maxH = heightCells * step
+  const lines: ProjectedLine[] = []
+
+  // 水平横线（地面基线高亮为主轴颜色）
+  for (let iy = 0; iy <= heightCells; iy++) {
+    const base = add3(origin, y, iy * step)
+    const proj = clipAndProjectSegment(add3(base, horiz, -maxW), add3(base, horiz, maxW), size, scene.fovDeg)
+    if (proj) {
+      lines.push({
+        ...proj,
+        axis: iy === 0 ? wallAxis : 'grid',
+        opacity: iy === 0 ? 0.95 : 0.65,
+      })
+    }
+  }
+
+  // 竖直线（中心 y 轴绿色高亮）
+  for (let ix = -halfW; ix <= halfW; ix++) {
+    const base = add3(origin, horiz, ix * step)
+    const proj = clipAndProjectSegment(base, add3(base, y, maxH), size, scene.fovDeg)
+    if (proj) {
+      lines.push({
+        ...proj,
+        axis: ix === 0 ? 'y' : 'grid',
+        opacity: ix === 0 ? 0.95 : 0.65,
+      })
+    }
+  }
+
+  // 地面正交参考轴（短轴指示法线方向）
+  const orthoProj = clipAndProjectSegment(origin, add3(origin, ortho, step * 1.2), size, scene.fovDeg)
+  if (orthoProj) {
+    lines.push({ ...orthoProj, axis: wallAxis === 'x' ? 'z' : 'x', opacity: 0.9 })
+  }
+
+  return {
+    lines,
+    originDoc: projectCameraPoint(origin, size, scene.fovDeg),
+    yawHandleDoc: projectCameraPoint(add3(origin, horiz, step * 1.4), size, scene.fovDeg),
+    originDepthM: depthMeters,
+    stepMeters: step,
+    axis: wallAxis,
+  }
+}
+
 /**
  * 可拖动深度感知 3D 参考立方体：
  * - 带背面剔除的半透明面片填充；
@@ -457,9 +535,11 @@ export function projectInteractiveCube(
   size: Size,
   depth: DepthResult | undefined,
   anchorDoc?: Point | null,
+  guideScale = 1,
 ): InteractiveCubeData {
   const { origin, depthMeters, unitMeters } = referenceAnchor3D(scene, size, depth, anchorDoc)
-  const side = unitMeters * 0.85
+  const scaleMul = clamp(guideScale, GUIDE_SCALE_RANGE[0], GUIDE_SCALE_RANGE[1])
+  const side = unitMeters * 0.85 * scaleMul
   const { x, y, z } = sceneAxes(scene)
   const base = add3(add3(origin, x, -side * 0.5), z, -side * 0.5)
 

@@ -2,10 +2,15 @@
  * 立绘物理尺度与真实深度透视换算（2D 面板读数、3D 视口高度、阴影、景深共用同一套函数，误差为 0）。
  */
 import { inverseDepth, sceneDepth, type DepthScale } from '@/algo/camera'
-import { clamp, type Point, type Size } from '@/algo/geometry'
+import { clamp, docToLayerUV, type Point, type Size } from '@/algo/geometry'
+import type { Vec3 } from '@/algo/sh'
 import type { DepthResult } from '@/depth/protocol'
+import { characterGround, characterHeight, characterMeters, layerUVToDoc } from '@/fusion/placement'
+import type { CharacterInfo } from '@/fusion/protocol'
+import { hasPerspective, homography, invertHomography, project, UNIT_CORNERS, type Homography } from '@/fusion/warp'
 import { sampleDepth, sampleDepthMedian } from '@/lighting/sampling'
-import { cameraFocal, type SceneSpatialDoc } from './camera'
+import type { DocState } from '@/state/store'
+import { cameraFocal, groundAxes, type SceneSpatialDoc } from './camera'
 import { depthScaleFor } from './depthScale'
 
 export const MIN_CHAR_METERS = 0.15
@@ -67,4 +72,71 @@ export function perspectiveScaleForDrag(
   const zTo = sceneDepth(sTo.depth, scale)
   if (!(zFrom > 0.05) || !(zTo > 0.05) || zFrom >= scale.far * 0.95 || zTo >= scale.far * 0.95) return 1
   return clamp(zFrom / zTo, 0.35, 3.0)
+}
+
+/**
+ * 按当前标定的相机姿态将立绘立为接地点处的竖直平面，求出文档像素 → 文档像素的单应变换（人物画面高度保持不变）。
+ */
+export function standingPerspective(
+  scene: Pick<SceneSpatialDoc, 'fovDeg' | 'pitch' | 'roll'>,
+  size: Size,
+  foot: Point,
+  zMeters: number,
+  heightPx: number,
+): Homography | null {
+  if (!(zMeters > 0.05) || !(heightPx > 1)) return null
+  const f = cameraFocal(scene, size)
+  if (!(f > 0)) return null
+  const { right, up } = groundAxes(scene)
+  const p0: Vec3 = [((foot.x - size.width / 2) * zMeters) / f, ((size.height / 2 - foot.y) * zMeters) / f, -zMeters]
+  const k = zMeters / f
+  const toPlane = (q: Point): Vec3 => {
+    const dx = (q.x - foot.x) * k
+    const dy = -(q.y - foot.y) * k
+    return [p0[0] + right[0] * dx + up[0] * dy, p0[1] + right[1] * dx + up[1] * dy, p0[2] + right[2] * dx + up[2] * dy]
+  }
+  const map = (q: Point): Point | null => {
+    const p = toPlane(q)
+    if (p[2] > -1e-4) return null
+    return { x: size.width / 2 + (f * p[0]) / -p[2], y: size.height / 2 - (f * p[1]) / -p[2] }
+  }
+  const top = map({ x: foot.x, y: foot.y - heightPx })
+  if (!top) return null
+  const scale = heightPx / (Math.hypot(top.x - foot.x, top.y - foot.y) || 1)
+  const src = [
+    { x: foot.x - heightPx, y: foot.y - heightPx },
+    { x: foot.x + heightPx, y: foot.y - heightPx },
+    { x: foot.x + heightPx, y: foot.y },
+    { x: foot.x - heightPx, y: foot.y },
+  ]
+  const dst: Point[] = []
+  for (const q of src) {
+    const m = map(q)
+    if (!m) return null
+    dst.push({ x: foot.x + (m.x - foot.x) * scale, y: foot.y + (m.y - foot.y) * scale })
+  }
+  return homography(src, dst)
+}
+
+/**
+ * 一键「按相机透视」的立绘四角（变形后立绘 UV）：
+ * 以去掉已有透视的立绘为准，重复点击结果幂等不变。
+ */
+export function cameraCorners(
+  doc: DocState,
+  bgDepth: DepthResult | undefined,
+  bbox?: CharacterInfo['bbox'],
+): Point[] | null {
+  const bg = doc.background
+  const ch = doc.character
+  if (!bg || !ch) return null
+  const toLayer = (p: Point) => docToLayerUV(doc.charTransform, ch, p)
+  let foot = characterGround(doc, bg, bbox)
+  const w = doc.charWarp
+  const perspective = hasPerspective(w) ? homography(UNIT_CORNERS, w.corners) : null
+  const inverse = perspective && invertHomography(perspective)
+  if (inverse) foot = layerUVToDoc(doc, project(inverse, toLayer(foot)))
+  const zMeters = characterMeters(doc, bgDepth, bbox)
+  const h = standingPerspective(doc.scene, bg, foot, zMeters, characterHeight(doc, bbox))
+  return h && UNIT_CORNERS.map((c) => toLayer(project(h, layerUVToDoc(doc, c))))
 }

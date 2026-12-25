@@ -8,11 +8,13 @@ import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { inverseDepth, pixelToRay, rayToPixel, sceneDepth } from '@/algo/camera'
 import { linearToHex } from '@/algo/color'
 import { clamp, docToScreen, screenToDoc, type Point, type Size, type ViewTransform } from '@/algo/geometry'
-import { MAX_LIGHT_DEPTH, type Light } from '@/lighting/model'
+import { MAX_LIGHT_DEPTH, MAX_LIGHTS, newLightAt, type Light } from '@/lighting/model'
+import { pickColor, sampleDepth } from '@/lighting/sampling'
 import { depthScaleFor } from '@/spatial/depthScale'
 import { getDepthResult } from '@/state/depth'
 import { useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
+import { useUI } from '@/state/ui'
 
 const HANDLE = 10
 const INSIDE_MARGIN = 0.12
@@ -67,6 +69,7 @@ export interface LightOverlayProps {
 export function LightOverlay({ view }: LightOverlayProps) {
   const doc = useApp((s) => s.doc)
   const selectedId = useLighting((s) => s.selectedId)
+  const tool = useLighting((s) => s.tool)
   const svgRef = useRef<SVGSVGElement>(null)
   const dragRef = useRef<ActiveDrag | null>(null)
 
@@ -77,6 +80,43 @@ export function LightOverlay({ view }: LightOverlayProps) {
   const localScreen = (e: ReactPointerEvent) => {
     const r = svgRef.current!.getBoundingClientRect()
     return { x: e.clientX - r.left, y: e.clientY - r.top }
+  }
+
+  const onToolClick = (e: ReactPointerEvent<SVGRectElement>) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    e.preventDefault()
+    const app = useApp.getState()
+    const stBg = app.doc.background
+    if (!stBg) return
+    const docPt = screenToDoc(view, localScreen(e))
+    const pt = { x: clamp(docPt.x, 0, stBg.width), y: clamp(docPt.y, 0, stBg.height) }
+    const lState = useLighting.getState()
+
+    if (lState.tool === 'add') {
+      if (app.doc.lighting.lights.length >= MAX_LIGHTS) {
+        useUI.getState().notify(`最多只能添加 ${MAX_LIGHTS} 盏光源`, 'warn')
+      } else {
+        const bgDepth = getDepthResult(stBg.id)
+        const s = sampleDepth(bgDepth, pt, stBg)
+        const light = newLightAt(pt, stBg, app.doc.scene.fovDeg, s)
+        if (light.type === 'point') {
+          const zMeters = sceneDepth(light.position.depth, depthScaleFor(bgDepth, app.doc.scene.scaleFactor))
+          light.radius = Number(clamp(zMeters * 0.45, 0.8, 5).toFixed(2))
+        }
+        app.addLight(light)
+        lState.select(light.id)
+        useUI.getState().notify(light.type === 'directional' ? '已根据天空位置添加太阳方向光' : '已按背景深度放置点光源')
+      }
+    } else if (lState.tool === 'pick') {
+      const targetId = lState.selectedId ?? app.doc.lighting.lights[0]?.id ?? null
+      const color = targetId ? pickColor(stBg.id, pt, stBg) : null
+      if (targetId && color) {
+        app.updateLight(targetId, { color, kelvin: null })
+        useUI.getState().notify('已从画面吸取光色')
+      }
+    }
+    lState.setTool('select')
   }
 
   const onDown = (e: ReactPointerEvent<SVGElement>, light: Light, place: Exclude<LightPlacement, null>) => {
@@ -156,8 +196,22 @@ export function LightOverlay({ view }: LightOverlayProps) {
     useApp.getState().endGesture()
   }
 
+  const tl = toScreen({ x: 0, y: 0 })
+  const br = toScreen({ x: bg.width, y: bg.height })
+
   return (
     <svg ref={svgRef} className="pointer-events-none absolute inset-0 w-full h-full overflow-visible z-10">
+      {tool !== 'select' && (
+        <rect
+          x={tl.x}
+          y={tl.y}
+          width={Math.max(0, br.x - tl.x)}
+          height={Math.max(0, br.y - tl.y)}
+          fill="transparent"
+          style={{ pointerEvents: 'auto', cursor: tool === 'add' ? 'copy' : 'crosshair' }}
+          onPointerDown={onToolClick}
+        />
+      )}
       {doc.lighting.lights.map((light) => {
         const place = resolvePlacement(light, bg, doc.scene.fovDeg, toScreen)
         if (!place) return null

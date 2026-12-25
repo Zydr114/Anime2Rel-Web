@@ -289,7 +289,7 @@ function conformGrade(raw: unknown): GradeDoc {
 
 const VALID_FOV_SOURCES: readonly FovSource[] = ['default', 'exif', 'moge', 'vanishing', 'manual']
 const VALID_CAL_METHODS: readonly CalibrationMethod[] = ['auto', 'horizon', 'lines', 'ruler']
-const VALID_CAL_OVERLAYS: readonly CalibrationOverlay[] = ['none', 'horizon', 'grid', 'cube']
+const VALID_CAL_OVERLAYS: readonly CalibrationOverlay[] = ['none', 'horizon', 'grid', 'wallX', 'wallZ', 'cube']
 
 function conformPt(raw: unknown): { x: number; y: number } | null {
   if (!isObj(raw) || typeof raw.x !== 'number' || typeof raw.y !== 'number' || !Number.isFinite(raw.x) || !Number.isFinite(raw.y)) return null

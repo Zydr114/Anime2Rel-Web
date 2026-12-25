@@ -8,12 +8,14 @@ import {
   hasPerspective,
   IDENTITY_WARP,
   isIdentityWarp,
+  isValidWarp,
   resampleGrid,
   UNIT_CORNERS,
   WARP_GRID_SIZES,
   type WarpGridSize,
 } from '@/fusion/warp'
-import { characterHeightMeters } from '@/spatial/character'
+import type { CalibrationOverlay } from '@/spatial/camera'
+import { cameraCorners, characterHeightMeters } from '@/spatial/character'
 import { sceneRangeMeters } from '@/spatial/depthScale'
 import { getDepthResult, useDepth } from '@/state/depth'
 import { characterInfo, useFusion } from '@/state/fusion'
@@ -35,6 +37,13 @@ const PLACE_TOOLS: readonly { value: PlaceTool; label: string }[] = [
 
 const GRID_OPTIONS = WARP_GRID_SIZES.map((n) => ({ value: String(n), label: `${n}×${n}` }))
 
+const PLACE_GUIDE_OPTIONS: readonly { value: Exclude<CalibrationOverlay, 'none' | 'horizon'>; label: string }[] = [
+  { value: 'grid', label: '地面透视网格' },
+  { value: 'wallX', label: 'X 竖直墙面网格' },
+  { value: 'wallZ', label: 'Z 竖直墙面网格' },
+  { value: 'cube', label: '3D 参考方盒' },
+]
+
 const OCCLUSION_OPTIONS: readonly { value: OcclusionMode; label: string }[] = [
   { value: 'opaque', label: '不透明实景遮挡' },
   { value: 'medium', label: '半透明介质（玻璃/薄雾）' },
@@ -49,6 +58,7 @@ export function PlacePanel() {
   const setCharTransform = useApp((s) => s.setCharTransform)
   const setCharWarp = useApp((s) => s.setCharWarp)
   const patchFusion = useApp((s) => s.patchFusion)
+  const patchScene = useApp((s) => s.patchScene)
   const patchFocus = useApp((s) => s.patchFocus)
   const patchOcclusion = useApp((s) => s.patchOcclusion)
   useDepth((s) => s.resultsVersion)
@@ -59,6 +69,9 @@ export function PlacePanel() {
   const setPlaceTool = useUI((s) => s.setPlaceTool)
   const showOcclusionMask = useUI((s) => s.showOcclusionMask)
   const setShowOcclusionMask = useUI((s) => s.setShowOcclusionMask)
+  const placeShowGuide = useUI((s) => s.placeShowGuide)
+  const setPlaceShowGuide = useUI((s) => s.setPlaceShowGuide)
+  const notify = useUI((s) => s.notify)
 
   const bgDepth = getDepthResult(doc.background?.id)
   const info = characterInfo(doc)
@@ -71,6 +84,30 @@ export function PlacePanel() {
 
   const occ = doc.focus.occlusion
   const isMediumOrWater = occ.mode === 'medium' || occ.mode === 'water'
+  const currentGuideKind: Exclude<CalibrationOverlay, 'none' | 'horizon'> =
+    doc.scene.guideOverlay === 'wallX' ||
+    doc.scene.guideOverlay === 'wallZ' ||
+    doc.scene.guideOverlay === 'cube'
+      ? doc.scene.guideOverlay
+      : 'grid'
+
+  const handleApplyCameraPerspective = () => {
+    const corners = cameraCorners(doc, bgDepth, info?.bbox)
+    const nextWarp = corners ? { ...doc.charWarp, corners } : null
+    if (nextWarp && isValidWarp(nextWarp)) {
+      setCharWarp(nextWarp)
+      notify('已按当前标定相机姿态应用立绘四角透视')
+    } else {
+      notify('当前立绘位置或相机视角无法生成有效透视变形', 'warn')
+    }
+  }
+
+  const handleTogglePlaceGuide = (on: boolean) => {
+    setPlaceShowGuide(on)
+    if (on && (doc.scene.guideOverlay === 'none' || doc.scene.guideOverlay === 'horizon')) {
+      patchScene({ guideOverlay: 'grid' }, false)
+    }
+  }
 
   return (
     <div className="space-y-3">
@@ -204,6 +241,33 @@ export function PlacePanel() {
           disabled={!doc.character}
           onChange={(autoDepthScale) => patchFusion({ autoDepthScale })}
         />
+
+        <SwitchRow
+          label="脚下叠加透视参考形状"
+          description="在摆放时同步显示网格或方盒，直观核验立绘透视"
+          checked={placeShowGuide}
+          disabled={!doc.background}
+          onChange={handleTogglePlaceGuide}
+        />
+
+        {placeShowGuide && (
+          <SelectField
+            label="参考形状类型"
+            value={currentGuideKind}
+            options={PLACE_GUIDE_OPTIONS}
+            onChange={(guideOverlay) => patchScene({ guideOverlay }, false)}
+          />
+        )}
+
+        <Button
+          variant="tonal"
+          size="sm"
+          className="w-full"
+          isDisabled={!doc.background || !doc.character}
+          onPress={handleApplyCameraPerspective}
+        >
+          按标定相机一键应用透视
+        </Button>
 
         <div className="grid grid-cols-2 gap-2 pt-0.5">
           <label className="space-y-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>

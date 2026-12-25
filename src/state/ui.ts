@@ -72,6 +72,9 @@ interface UIStore {
   showOcclusionMask: boolean
   showNormals: boolean
   showHorizon: boolean
+  guideScale: number
+  guideDim: boolean
+  placeShowGuide: boolean
   debugOverlay: number
   debugEdgeAlign: boolean
   exportOpen: boolean
@@ -98,6 +101,9 @@ interface UIStore {
   setShowOcclusionMask: (show: boolean) => void
   setShowNormals: (show: boolean) => void
   setShowHorizon: (show: boolean) => void
+  setGuideScale: (scale: number) => void
+  setGuideDim: (dim: boolean) => void
+  setPlaceShowGuide: (show: boolean) => void
   setDebugOverlay: (overlay: number) => void
   setDebugEdgeAlign: (edgeAlign: boolean) => void
   setExportOpen: (open: boolean) => void
@@ -132,6 +138,9 @@ export const useUI = create<UIStore>((set) => ({
   showOcclusionMask: false,
   showNormals: false,
   showHorizon: false,
+  guideScale: 1,
+  guideDim: false,
+  placeShowGuide: false,
   debugOverlay: 1,
   debugEdgeAlign: true,
   exportOpen: false,
@@ -161,6 +170,9 @@ export const useUI = create<UIStore>((set) => ({
   setShowOcclusionMask: (showOcclusionMask) => set({ showOcclusionMask }),
   setShowNormals: (showNormals) => set({ showNormals }),
   setShowHorizon: (showHorizon) => set({ showHorizon }),
+  setGuideScale: (guideScale) => set({ guideScale }),
+  setGuideDim: (guideDim) => set({ guideDim }),
+  setPlaceShowGuide: (placeShowGuide) => set({ placeShowGuide }),
   setDebugOverlay: (debugOverlay) => set({ debugOverlay }),
   setDebugEdgeAlign: (debugEdgeAlign) => set({ debugEdgeAlign }),
   setExportOpen: (exportOpen) => set({ exportOpen }),

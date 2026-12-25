@@ -1,5 +1,5 @@
 /** 「融合」面板：自动光源分析、太阳/点光源精调、立绘与背景同步重光照、法线混合、色彩匹配、阴影接地与边缘质感。 */
-import { useCallback, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { fromAngles, inverseDepth, sceneDepth, toAngles } from '@/algo/camera'
 import { hexToLinear, linearToHex } from '@/algo/color'
 import { clamp } from '@/algo/geometry'
@@ -12,7 +12,7 @@ import { waterActive } from '@/focus/model'
 import type { BackgroundRelightMode, RelightStyle, ShadowMode } from '@/fusion/model'
 import { characterBox, characterDepth } from '@/fusion/placement'
 import { cutOff, surfaceState } from '@/fusion/shadow'
-import { lampPosition, MAX_LIGHT_DEPTH, newDirectionalLight, newPointLight, pointLightRadius } from '@/lighting/model'
+import { lampPosition, MAX_LIGHT_DEPTH, MAX_LIGHTS, newDirectionalLight, newPointLight, pointLightRadius } from '@/lighting/model'
 import { computeBallPreview } from '@/lighting/preview'
 import { sampleDepth } from '@/lighting/sampling'
 import { fromGround, toGround } from '@/spatial/camera'
@@ -71,7 +71,13 @@ export function FusionPanel() {
   const select = useLighting((s) => s.select)
   const showBall = useLighting((s) => s.showBall)
   const setShowBall = useLighting((s) => s.setShowBall)
+  const lightTool = useLighting((s) => s.tool)
+  const setLightTool = useLighting((s) => s.setTool)
   const analysis = useLighting((s) => (doc.background ? s.analyses[doc.background.id] : undefined))
+
+  useEffect(() => {
+    return () => useLighting.getState().setTool('select')
+  }, [])
 
   const showNormals = useUI((s) => s.showNormals)
   const setShowNormals = useUI((s) => s.setShowNormals)
@@ -177,13 +183,28 @@ export function FusionPanel() {
         </div>
 
         <div className="flex gap-2">
-          <Button variant="tonal" size="sm" className="flex-1" onPress={handleAddDirectional}>
+          <Button variant="tonal" size="sm" className="flex-1" isDisabled={lights.length >= MAX_LIGHTS} onPress={handleAddDirectional}>
             + 太阳 / 方向光
           </Button>
-          <Button variant="tonal" size="sm" className="flex-1" isDisabled={!doc.background} onPress={handleAddPoint}>
+          <Button variant="tonal" size="sm" className="flex-1" isDisabled={!doc.background || lights.length >= MAX_LIGHTS} onPress={handleAddPoint}>
             + 点光源
           </Button>
         </div>
+
+        <Button
+          variant={lightTool === 'add' ? 'filled' : 'outlined'}
+          size="sm"
+          className="w-full"
+          isDisabled={!doc.background || lights.length >= MAX_LIGHTS}
+          onPress={() => setLightTool(lightTool === 'add' ? 'select' : 'add')}
+        >
+          {lightTool === 'add' ? '点击 2D / 3D 画面放灯（点此取消）' : '在画面上点击添加光源'}
+        </Button>
+        {lightTool === 'add' && (
+          <p className="text-[11.5px] m-0" style={{ color: 'var(--primary)' }}>
+            点天空添加太阳方向光，点景物表面按深度放置点光源（3D 视图中也可按住 Ctrl 直接点击放灯）。
+          </p>
+        )}
 
         {/* 原版 184px 实时灰球着色方向球（按地面摆正，同屏显示并拖动全部方向光，菱形标记点光源方向） */}
         <div className="space-y-1.5 pt-1">
@@ -210,22 +231,37 @@ export function FusionPanel() {
                 onChange={(enabled) => updateLight(activeLight.id, { enabled })}
               />
               <div className="flex items-center justify-between gap-2">
-                <label className="text-[13px] flex items-center gap-2 cursor-pointer" style={{ color: 'var(--on-surface-variant)' }}>
-                  <span>光色</span>
-                  <input
-                    type="color"
-                    value={activeColorHex}
-                    className="w-7 h-7 rounded border-0 bg-transparent cursor-pointer"
-                    onChange={(e) => {
-                      const linear = hexToLinear(e.target.value)
-                      if (linear) updateLight(activeLight.id, { color: linear, kelvin: null })
-                    }}
-                  />
-                </label>
+                <div className="flex items-center gap-2">
+                  <label className="text-[13px] flex items-center gap-2 cursor-pointer" style={{ color: 'var(--on-surface-variant)' }}>
+                    <span>光色</span>
+                    <input
+                      type="color"
+                      value={activeColorHex}
+                      className="w-7 h-7 rounded border-0 bg-transparent cursor-pointer"
+                      onChange={(e) => {
+                        const linear = hexToLinear(e.target.value)
+                        if (linear) updateLight(activeLight.id, { color: linear, kelvin: null })
+                      }}
+                    />
+                  </label>
+                  <Button
+                    variant={lightTool === 'pick' ? 'filled' : 'tonal'}
+                    size="sm"
+                    isDisabled={!doc.background}
+                    onPress={() => setLightTool(lightTool === 'pick' ? 'select' : 'pick')}
+                  >
+                    {lightTool === 'pick' ? '点画面取色…' : '吸管取色'}
+                  </Button>
+                </div>
                 <Button variant="text" size="sm" onPress={() => removeLight(activeLight.id)}>
                   删除
                 </Button>
               </div>
+              {lightTool === 'pick' && (
+                <p className="text-[11.5px] m-0" style={{ color: 'var(--primary)' }}>
+                  点击 2D 或 3D 画面中的亮部/天空即可吸取环境光色。
+                </p>
+              )}
             </div>
 
             {activeLight.type === 'directional' && activeAngles && activeGroundDir && (
