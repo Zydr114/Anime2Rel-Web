@@ -1,0 +1,543 @@
+/**
+ * Anime2Rel v2 工程清单（project.json）序列化、格式校验与安全清洗。
+ * - 严格使用 formatVersion = 2，不兼容旧版 v1 工程并给出清晰中文提示；
+ * - 完整持久化场景标定、立绘变换/变形、光源（含物理半径）、融合（含背景重光照模式）、景深/遮挡、大气、三级调色、创意色轮/LUT/混色层与后期参数。
+ */
+import type { RegisteredLut } from '@/grade/luts'
+import {
+  BLEND_MODES,
+  CURVE_CHANNELS,
+  DEFAULT_ADJUST,
+  DEFAULT_CREATIVE,
+  GRADE_LEVELS,
+  HSL_BANDS,
+  IDENTITY_CURVE,
+  MAX_BLEND_LAYERS,
+  WHEEL_KEYS,
+  type BasicAdjust,
+  type BlendLayer,
+  type CurvePoints,
+  type GradeDoc,
+  type GradeLevel,
+} from '@/grade/model'
+import { BACKGROUND_RELIGHT_MODES, RELIGHT_STYLES, SHADOW_MODES } from '@/fusion/model'
+import { conformWarp } from '@/fusion/warp'
+import type { FocusTarget } from '@/focus/model'
+import { MAX_LIGHTS, type Light } from '@/lighting/model'
+import { FOV_RANGE, PITCH_RANGE, ROLL_RANGE, type CalibrationMethod, type CalibrationOverlay, type CalibrationSegment, type FovSource, type ScaleRuler, type VanishingLines } from '@/spatial/camera'
+import { SCALE_FACTOR_RANGE } from '@/spatial/depthScale'
+import { clamp } from '@/algo/geometry'
+import type { AssetRef } from './assets'
+import { createInitialDoc, type DocState } from './store'
+import type { WorkbenchPane } from './ui'
+
+export const MANIFEST_NAME = 'project.json'
+export const PROJECT_FORMAT_VERSION = 2
+
+export class ProjectError extends Error {}
+
+export interface ProjectAsset {
+  key: string
+  name: string
+  type: string
+}
+
+export interface ProjectLutMeta {
+  id: string
+  name: string
+  size: number
+  domainMin: [number, number, number]
+  domainMax: [number, number, number]
+}
+
+export interface ProjectManifestV2 {
+  formatVersion: 2
+  app: 'Anime2Rel'
+  savedAt: string
+  pane: WorkbenchPane
+  assets: ProjectAsset[]
+  slots: {
+    background: string | null
+    character: string | null
+  }
+  luts: ProjectLutMeta[]
+  doc: Omit<DocState, 'formatVersion' | 'background' | 'character'>
+}
+
+const VALID_PANES: readonly WorkbenchPane[] = ['scene', 'place', 'fusion', 'post', 'settings']
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const num = (v: unknown, fallback: number, min = -Infinity, max = Infinity): number =>
+  typeof v === 'number' && Number.isFinite(v) ? clamp(v, min, max) : fallback
+const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback)
+const oneOf = <T extends string>(v: unknown, list: readonly T[], fallback: T): T =>
+  typeof v === 'string' && (list as readonly string[]).includes(v) ? (v as T) : fallback
+const vec3 = (v: unknown, fallback: [number, number, number]): [number, number, number] =>
+  Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x))
+    ? [v[0], v[1], v[2]]
+    : fallback
+
+export function projectManifest(
+  doc: DocState,
+  pane: WorkbenchPane,
+  assets: { background: ProjectAsset | null; character: ProjectAsset | null },
+  lut?: RegisteredLut | null,
+): ProjectManifestV2 {
+  const list: ProjectAsset[] = []
+  const seen = new Set<string>()
+  for (const a of [assets.background, assets.character]) {
+    if (a && !seen.has(a.key)) {
+      seen.add(a.key)
+      list.push(a)
+    }
+  }
+  const { formatVersion: _fv, background: _bg, character: _ch, ...rest } = doc
+  void _fv
+  void _bg
+  void _ch
+  const luts: ProjectLutMeta[] =
+    lut && doc.grade.creative.lut?.id === lut.id
+      ? [
+          {
+            id: lut.id,
+            name: doc.grade.creative.lut.name,
+            size: lut.size,
+            domainMin: [...lut.domainMin],
+            domainMax: [...lut.domainMax],
+          },
+        ]
+      : []
+
+  return {
+    formatVersion: PROJECT_FORMAT_VERSION,
+    app: 'Anime2Rel',
+    savedAt: new Date().toISOString(),
+    pane,
+    assets: list,
+    slots: {
+      background: assets.background?.key ?? null,
+      character: assets.character?.key ?? null,
+    },
+    luts,
+    doc: rest,
+  }
+}
+
+export function readManifest(text: string): ProjectManifestV2 {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    throw new ProjectError('工程清单损坏，无法解析 JSON')
+  }
+  if (!isObj(raw)) throw new ProjectError('工程清单格式无效')
+  if (raw.formatVersion !== PROJECT_FORMAT_VERSION) {
+    if (raw.version === 1 || raw.formatVersion === 1) {
+      throw new ProjectError('此工程文件为旧版（v1）格式，与物理米制新版（v2）不兼容，请重新导入素材创建工程')
+    }
+    throw new ProjectError(`不支持的工程格式版本（期望 v${PROJECT_FORMAT_VERSION}）`)
+  }
+  if (!isObj(raw.slots) || !Array.isArray(raw.assets) || !isObj(raw.doc)) {
+    throw new ProjectError('工程清单缺少必要字段')
+  }
+  return raw as unknown as ProjectManifestV2
+}
+
+export function isV2ManifestText(text: string): boolean {
+  try {
+    readManifest(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function manifestPane(manifest: ProjectManifestV2): WorkbenchPane {
+  return oneOf(manifest.pane, VALID_PANES, 'scene')
+}
+
+export function manifestAssets(manifest: ProjectManifestV2): ProjectAsset[] {
+  if (!Array.isArray(manifest.assets)) return []
+  return manifest.assets
+    .filter((a): a is ProjectAsset => isObj(a) && typeof a.key === 'string' && typeof a.name === 'string')
+    .map((a) => ({ key: a.key, name: a.name, type: typeof a.type === 'string' ? a.type : '' }))
+}
+
+export function manifestSlots(manifest: ProjectManifestV2): { background: string | null; character: string | null } {
+  const s = manifest.slots
+  return {
+    background: typeof s?.background === 'string' ? s.background : null,
+    character: typeof s?.character === 'string' ? s.character : null,
+  }
+}
+
+export function manifestLuts(manifest: ProjectManifestV2): ProjectLutMeta[] {
+  if (!Array.isArray(manifest.luts)) return []
+  return manifest.luts
+    .filter(
+      (l): l is ProjectLutMeta =>
+        isObj(l) && typeof l.id === 'string' && typeof l.name === 'string' && typeof l.size === 'number' && l.size >= 2 && l.size <= 129,
+    )
+    .map((l) => ({
+      id: l.id,
+      name: l.name,
+      size: Math.round(l.size),
+      domainMin: vec3(l.domainMin, [0, 0, 0]),
+      domainMax: vec3(l.domainMax, [1, 1, 1]),
+    }))
+}
+
+function conformCurve(raw: unknown): CurvePoints {
+  if (!Array.isArray(raw) || raw.length < 2) return IDENTITY_CURVE
+  const pts: CurvePoints = []
+  for (const p of raw) {
+    if (Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1])) {
+      pts.push([clamp(p[0], 0, 1), clamp(p[1], 0, 1)])
+    }
+  }
+  if (pts.length < 2) return IDENTITY_CURVE
+  pts.sort((a, b) => a[0] - b[0])
+  pts[0][0] = 0
+  pts[pts.length - 1][0] = 1
+  return pts
+}
+
+function conformAdjust(raw: unknown): BasicAdjust {
+  if (!isObj(raw)) return { ...DEFAULT_ADJUST }
+  const hslRaw = isObj(raw.hsl) ? raw.hsl : {}
+  const bandArr = (v: unknown) =>
+    Array.isArray(v) && v.length === HSL_BANDS.length ? v.map((x) => num(x, 0, -1, 1)) : new Array<number>(HSL_BANDS.length).fill(0)
+  const curvesRaw = isObj(raw.curves) ? raw.curves : {}
+  const curves = Object.fromEntries(CURVE_CHANNELS.map((c) => [c, conformCurve(curvesRaw[c])])) as BasicAdjust['curves']
+  return {
+    exposure: num(raw.exposure, 0, -5, 5),
+    contrast: num(raw.contrast, 0, -1, 1),
+    highlights: num(raw.highlights, 0, -1, 1),
+    shadows: num(raw.shadows, 0, -1, 1),
+    whites: num(raw.whites, 0, -1, 1),
+    blacks: num(raw.blacks, 0, -1, 1),
+    temperature: num(raw.temperature, 0, -1, 1),
+    tint: num(raw.tint, 0, -1, 1),
+    vibrance: num(raw.vibrance, 0, -1, 1),
+    saturation: num(raw.saturation, 0, -1, 1),
+    hsl: { hue: bandArr(hslRaw.hue), saturation: bandArr(hslRaw.saturation), luminance: bandArr(hslRaw.luminance) },
+    curves,
+    clarity: num(raw.clarity, 0, -1, 1),
+    sharpen: num(raw.sharpen, 0, 0, 1),
+  }
+}
+
+function conformGrade(raw: unknown): GradeDoc {
+  const base = createInitialDoc().grade
+  if (!isObj(raw)) return base
+  const levelsRaw = isObj(raw.levels) ? raw.levels : {}
+  const levels = Object.fromEntries(GRADE_LEVELS.map((l) => [l, conformAdjust(levelsRaw[l])])) as Record<GradeLevel, BasicAdjust>
+
+  const cr = isObj(raw.creative) ? raw.creative : {}
+  const wheelsRaw = isObj(cr.wheels) ? cr.wheels : {}
+  const wheels = Object.fromEntries(
+    WHEEL_KEYS.map((k) => {
+      const w = isObj(wheelsRaw[k]) ? wheelsRaw[k] : {}
+      return [k, { hue: num(w.hue, 0, 0, 360), amount: num(w.amount, 0, 0, 1), luma: num(w.luma, 0, -1, 1) }]
+    }),
+  ) as GradeDoc['creative']['wheels']
+
+  const sp = isObj(cr.split) ? cr.split : {}
+  const sh = isObj(sp.shadow) ? sp.shadow : {}
+  const hi = isObj(sp.highlight) ? sp.highlight : {}
+  const split = {
+    shadow: { hue: num(sh.hue, DEFAULT_CREATIVE.split.shadow.hue, 0, 360), amount: num(sh.amount, 0, 0, 1) },
+    highlight: { hue: num(hi.hue, DEFAULT_CREATIVE.split.highlight.hue, 0, 360), amount: num(hi.amount, 0, 0, 1) },
+    balance: num(sp.balance, 0, -1, 1),
+  }
+
+  const lutRaw = isObj(cr.lut) && typeof cr.lut.id === 'string' && typeof cr.lut.name === 'string' ? { id: cr.lut.id, name: cr.lut.name } : null
+  const layersRaw = Array.isArray(cr.layers) ? cr.layers : []
+  const layers: BlendLayer[] = layersRaw
+    .filter(isObj)
+    .slice(0, MAX_BLEND_LAYERS)
+    .map((l, idx) => {
+      const maskLow = num(l.maskLow, 0, 0, 1)
+      const maskHigh = num(l.maskHigh, 1, maskLow, 1)
+      const gradient =
+        Array.isArray(l.gradient) && l.gradient.length >= 2 && l.gradient.every((c) => typeof c === 'string')
+          ? (l.gradient.slice(0, 3) as string[])
+          : ['#1b2a4a', '#f2c48d']
+      return {
+        id: typeof l.id === 'string' ? l.id : `blend-${idx}`,
+        kind: l.kind === 'gradient' ? 'gradient' : 'color',
+        color: typeof l.color === 'string' ? l.color : '#ff9d4d',
+        gradient,
+        mode: oneOf(l.mode, BLEND_MODES, 'soft-light'),
+        opacity: num(l.opacity, 0.5, 0, 1),
+        maskLow,
+        maskHigh,
+      }
+    })
+
+  return {
+    levels,
+    creative: {
+      wheels,
+      split,
+      lut: lutRaw,
+      lutIntensity: num(cr.lutIntensity, 1, 0, 1),
+      layers,
+    },
+  }
+}
+
+const VALID_FOV_SOURCES: readonly FovSource[] = ['default', 'exif', 'moge', 'vanishing', 'manual']
+const VALID_CAL_METHODS: readonly CalibrationMethod[] = ['auto', 'horizon', 'lines', 'ruler']
+const VALID_CAL_OVERLAYS: readonly CalibrationOverlay[] = ['none', 'horizon', 'grid', 'cube']
+
+function conformPt(raw: unknown): { x: number; y: number } | null {
+  if (!isObj(raw) || typeof raw.x !== 'number' || typeof raw.y !== 'number' || !Number.isFinite(raw.x) || !Number.isFinite(raw.y)) return null
+  return { x: clamp(raw.x, 0, 1), y: clamp(raw.y, 0, 1) }
+}
+
+function conformSeg(raw: unknown): CalibrationSegment | null {
+  if (!Array.isArray(raw) || raw.length !== 2) return null
+  const a = conformPt(raw[0])
+  const b = conformPt(raw[1])
+  return a && b ? [a, b] : null
+}
+
+function conformLines(raw: unknown): VanishingLines | null {
+  if (!isObj(raw) || !Array.isArray(raw.first) || raw.first.length !== 2 || !Array.isArray(raw.second) || raw.second.length !== 2) return null
+  const f0 = conformSeg(raw.first[0])
+  const f1 = conformSeg(raw.first[1])
+  const s0 = conformSeg(raw.second[0])
+  const s1 = conformSeg(raw.second[1])
+  if (!f0 || !f1 || !s0 || !s1) return null
+  return {
+    first: [f0, f1],
+    second: [s0, s1],
+    secondAxis: raw.secondAxis === 'vertical' ? 'vertical' : 'horizontal',
+    lockFov: bool(raw.lockFov, false),
+  }
+}
+
+function conformRuler(raw: unknown): ScaleRuler | null {
+  if (!isObj(raw)) return null
+  const a = conformPt(raw.a)
+  const b = conformPt(raw.b)
+  if (!a || !b) return null
+  return { a, b, meters: num(raw.meters, 2.0, 0.05, 50) }
+}
+
+function conformFocusTarget(raw: unknown): FocusTarget | null {
+  if (!isObj(raw) || typeof raw.kind !== 'string') return null
+  if (raw.kind === 'character' && typeof raw.u === 'number' && typeof raw.v === 'number' && Number.isFinite(raw.u) && Number.isFinite(raw.v)) {
+    return { kind: 'character', u: clamp(raw.u, 0, 1), v: clamp(raw.v, 0, 1) }
+  }
+  if (raw.kind === 'background' && typeof raw.x === 'number' && typeof raw.y === 'number' && Number.isFinite(raw.x) && Number.isFinite(raw.y)) {
+    return { kind: 'background', x: raw.x, y: raw.y }
+  }
+  if (raw.kind === 'meters' && typeof raw.meters === 'number' && Number.isFinite(raw.meters)) {
+    return { kind: 'meters', meters: clamp(raw.meters, 0.1, 100) }
+  }
+  return null
+}
+
+function conformLights(raw: unknown): Light[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(isObj)
+    .slice(0, MAX_LIGHTS)
+    .map((l, idx) => {
+      const pos = isObj(l.position) ? l.position : {}
+      const originRaw = isObj(l.origin) && Array.isArray(l.origin.sources) ? l.origin : null
+      return {
+        id: typeof l.id === 'string' ? l.id : `light-restored-${idx + 1}`,
+        type: l.type === 'point' ? 'point' : 'directional',
+        enabled: bool(l.enabled, true),
+        direction: vec3(l.direction, [-0.45, 0.64, 0.62]),
+        position: {
+          x: num(pos.x, 0),
+          y: num(pos.y, 0),
+          depth: num(pos.depth, 0.5, 0, 1e4),
+        },
+        color: vec3(l.color, [1, 1, 1]),
+        kelvin: typeof l.kelvin === 'number' && Number.isFinite(l.kelvin) ? l.kelvin : null,
+        intensity: num(l.intensity, 0.5, 0, 10),
+        softness: num(l.softness, 0.2, 0, 1),
+        radius: typeof l.radius === 'number' && Number.isFinite(l.radius) && l.radius > 0 ? l.radius : null,
+        origin: originRaw
+          ? {
+              sources: (originRaw.sources as unknown[]).filter((s): s is 'A' | 'B' | 'C' | 'D' => s === 'A' || s === 'B' || s === 'C' || s === 'D'),
+              confidence: num(originRaw.confidence, 0.5, 0, 1),
+            }
+          : null,
+      }
+    })
+}
+
+export function conformProject(
+  manifest: ProjectManifestV2,
+  refs: { background: AssetRef | null; character: AssetRef | null },
+): DocState {
+  const d = createInitialDoc()
+  const raw: Record<string, unknown> = isObj(manifest.doc) ? manifest.doc : {}
+
+  const sc = isObj(raw.scene) ? raw.scene : {}
+  const tr = isObj(raw.charTransform) ? raw.charTransform : {}
+  const li = isObj(raw.lighting) ? raw.lighting : {}
+  const fu = isObj(raw.fusion) ? raw.fusion : {}
+  const fo = isObj(raw.focus) ? raw.focus : {}
+  const at = isObj(raw.atmosphere) ? raw.atmosphere : {}
+  const po = isObj(raw.post) ? raw.post : {}
+
+  const cm = isObj(fu.colorMatch) ? fu.colorMatch : {}
+  const rl = isObj(fu.relight) ? fu.relight : {}
+  const nm = isObj(fu.normals) ? fu.normals : {}
+  const ed = isObj(fu.edge) ? fu.edge : {}
+  const sh = isObj(fu.shadow) ? fu.shadow : {}
+  const gr = isObj(fu.grounding) ? fu.grounding : {}
+  const br = isObj(fu.backgroundRelight) ? fu.backgroundRelight : {}
+
+  const dof = isObj(fo.dof) ? fo.dof : {}
+  const occ = isObj(fo.occlusion) ? fo.occlusion : {}
+  const fog = isObj(at.fog) ? at.fog : {}
+  const dust = isObj(at.dust) ? at.dust : {}
+
+  return {
+    formatVersion: 2,
+    background: refs.background,
+    character: refs.character,
+    scene: {
+      fovDeg: num(sc.fovDeg, d.scene.fovDeg, FOV_RANGE[0], FOV_RANGE[1]),
+      fovAuto: bool(sc.fovAuto, d.scene.fovAuto),
+      fovSource: oneOf(sc.fovSource, VALID_FOV_SOURCES, d.scene.fovSource),
+      pitch: num(sc.pitch, d.scene.pitch, PITCH_RANGE[0], PITCH_RANGE[1]),
+      roll: num(sc.roll, d.scene.roll, ROLL_RANGE[0], ROLL_RANGE[1]),
+      yaw: num(sc.yaw, d.scene.yaw, -Math.PI, Math.PI),
+      poseAuto: bool(sc.poseAuto, d.scene.poseAuto),
+      scaleFactor: num(sc.scaleFactor, d.scene.scaleFactor, ...SCALE_FACTOR_RANGE),
+      calibrationMethod: oneOf(sc.calibrationMethod, VALID_CAL_METHODS, d.scene.calibrationMethod),
+      guideOverlay: oneOf(sc.guideOverlay, VALID_CAL_OVERLAYS, d.scene.guideOverlay),
+      lines: conformLines(sc.lines),
+      ruler: conformRuler(sc.ruler),
+      localGroundNormal: bool(sc.localGroundNormal, d.scene.localGroundNormal),
+    },
+    charTransform: {
+      x: num(tr.x, d.charTransform.x),
+      y: num(tr.y, d.charTransform.y),
+      scale: num(tr.scale, d.charTransform.scale, 0.02, 20),
+      rotation: num(tr.rotation, d.charTransform.rotation),
+      flipX: bool(tr.flipX, d.charTransform.flipX),
+    },
+    charWarp: conformWarp(raw.charWarp),
+    lighting: {
+      lights: conformLights(li.lights),
+      ambient: num(li.ambient, d.lighting.ambient, 0, 5),
+      // 若工程已有保存的光源，关联到当前背景 ID，避免打开后立即被自动分析覆盖
+      analyzedFor: li.analyzedFor && refs.background ? refs.background.id : null,
+    },
+    fusion: {
+      colorMatch: {
+        whiteBalance: num(cm.whiteBalance, d.fusion.colorMatch.whiteBalance, 0, 1),
+        tone: num(cm.tone, d.fusion.colorMatch.tone, 0, 1),
+        chroma: num(cm.chroma, d.fusion.colorMatch.chroma, 0, 1),
+        saturation: num(cm.saturation, d.fusion.colorMatch.saturation, 0, 1),
+        skinProtect: bool(cm.skinProtect, d.fusion.colorMatch.skinProtect),
+      },
+      relight: {
+        style: oneOf(rl.style, RELIGHT_STYLES, d.fusion.relight.style),
+        strength: num(rl.strength, d.fusion.relight.strength, 0, 1),
+        celThreshold: num(rl.celThreshold, d.fusion.relight.celThreshold, -1, 1),
+        celSoftness: num(rl.celSoftness, d.fusion.relight.celSoftness, 0.01, 1),
+        rim: num(rl.rim, d.fusion.relight.rim, 0, 3),
+        specular: num(rl.specular, d.fusion.relight.specular, 0, 3),
+      },
+      normals: {
+        depth: num(nm.depth, d.fusion.normals.depth, 0, 1),
+        inflate: num(nm.inflate, d.fusion.normals.inflate, 0, 1),
+        detail: num(nm.detail, d.fusion.normals.detail, 0, 1),
+        inflateRadius: num(nm.inflateRadius, d.fusion.normals.inflateRadius, 0.005, 0.25),
+      },
+      edge: {
+        lightWrap: num(ed.lightWrap, d.fusion.edge.lightWrap, 0, 1),
+        wrapRadius: num(ed.wrapRadius, d.fusion.edge.wrapRadius, 0.001, 0.1),
+        feather: num(ed.feather, d.fusion.edge.feather, 0, 10),
+        noise: num(ed.noise, d.fusion.edge.noise, 0, 3),
+        decontaminate: bool(ed.decontaminate, d.fusion.edge.decontaminate),
+        shrink: num(ed.shrink, d.fusion.edge.shrink, 0, 10),
+      },
+      shadow: {
+        contact: num(sh.contact, d.fusion.shadow.contact, 0, 1),
+        contactSize: num(sh.contactSize, d.fusion.shadow.contactSize, 0.2, 3),
+        contactSoftness: num(sh.contactSoftness, d.fusion.shadow.contactSoftness, 0, 1),
+        cast: num(sh.cast, d.fusion.shadow.cast, 0, 1),
+        castSoftness: num(sh.castSoftness, d.fusion.shadow.castSoftness, 0, 1),
+        mode: oneOf(sh.mode, SHADOW_MODES, d.fusion.shadow.mode),
+        self: num(sh.self, d.fusion.shadow.self, 0, 1),
+        bodyDepth: num(sh.bodyDepth, d.fusion.shadow.bodyDepth, 0.02, 0.6),
+      },
+      grounding: {
+        occlusion: num(gr.occlusion, d.fusion.grounding.occlusion, 0, 1),
+        occlusionRange: num(gr.occlusionRange, d.fusion.grounding.occlusionRange, 0.05, 1),
+        bounce: num(gr.bounce, d.fusion.grounding.bounce, 0, 1),
+        bounceRange: num(gr.bounceRange, d.fusion.grounding.bounceRange, 0.05, 1),
+      },
+      backgroundRelight: {
+        enabled: bool(br.enabled, d.fusion.backgroundRelight.enabled),
+        mode: oneOf(br.mode, BACKGROUND_RELIGHT_MODES, d.fusion.backgroundRelight.mode),
+        strength: num(br.strength, d.fusion.backgroundRelight.strength, 0, 1),
+        shadow: num(br.shadow, d.fusion.backgroundRelight.shadow, 0, 1),
+        specular: num(br.specular, d.fusion.backgroundRelight.specular, 0, 1),
+      },
+      depthMeters: typeof fu.depthMeters === 'number' && Number.isFinite(fu.depthMeters) ? clamp(fu.depthMeters, 0.2, 80) : null,
+      autoDepthScale: bool(fu.autoDepthScale, d.fusion.autoDepthScale),
+      ground:
+        isObj(fu.ground) && Number.isFinite(fu.ground.u) && Number.isFinite(fu.ground.v)
+          ? { u: clamp(fu.ground.u as number, 0, 1), v: clamp(fu.ground.v as number, 0, 1) }
+          : null,
+    },
+    focus: {
+      dof: {
+        enabled: bool(dof.enabled, d.focus.dof.enabled),
+        fStop: num(dof.fStop, d.focus.dof.fStop, 1.0, 22),
+        blades: num(dof.blades, d.focus.dof.blades, 0, 12),
+        rotation: num(dof.rotation, d.focus.dof.rotation, -Math.PI, Math.PI),
+      },
+      target: conformFocusTarget(fo.target),
+      thickness: num(fo.thickness, d.focus.thickness, 0, 1),
+      occlusion: {
+        ...d.focus.occlusion,
+        enabled: bool(occ.enabled, d.focus.occlusion.enabled),
+        toleranceMeters: num(occ.toleranceMeters, d.focus.occlusion.toleranceMeters, 0, 2),
+        softnessMeters: num(occ.softnessMeters, d.focus.occlusion.softnessMeters, 0.005, 2),
+        regions: Array.isArray(occ.regions) ? (occ.regions as DocState['focus']['occlusion']['regions']) : [],
+      },
+    },
+    atmosphere: {
+      fog: {
+        ...d.atmosphere.fog,
+        density: num(fog.density, d.atmosphere.fog.density, 0, 1),
+        start: num(fog.start, d.atmosphere.fog.start, 0, 100),
+        falloff: num(fog.falloff, d.atmosphere.fog.falloff, 0, 1),
+        sky: bool(fog.sky, d.atmosphere.fog.sky),
+        color: typeof fog.color === 'string' ? fog.color : d.atmosphere.fog.color,
+      },
+      dust: {
+        ...d.atmosphere.dust,
+        amount: num(dust.amount, d.atmosphere.dust.amount, 0, 1),
+        brightness: num(dust.brightness, d.atmosphere.dust.brightness, 0, 1),
+      },
+    },
+    grade: conformGrade(raw.grade),
+    masks: Array.isArray(raw.masks) ? (raw.masks as DocState['masks']) : [],
+    post: {
+      ...d.post,
+      ...(po as Partial<DocState['post']>),
+      bloom: { ...d.post.bloom, ...(isObj(po.bloom) ? po.bloom : {}) },
+      diffusion: { ...d.post.diffusion, ...(isObj(po.diffusion) ? po.diffusion : {}) },
+      softFocus: { ...d.post.softFocus, ...(isObj(po.softFocus) ? po.softFocus : {}) },
+      halation: { ...d.post.halation, ...(isObj(po.halation) ? po.halation : {}) },
+      rays: { ...d.post.rays, ...(isObj(po.rays) ? po.rays : {}) },
+      lens: { ...d.post.lens, ...(isObj(po.lens) ? po.lens : {}) },
+      grain: { ...d.post.grain, ...(isObj(po.grain) ? po.grain : {}) },
+    },
+  }
+}

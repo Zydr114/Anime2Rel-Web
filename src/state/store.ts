@@ -1,0 +1,451 @@
+/**
+ * Anime2Rel v2 文档状态与 Undo/Redo 历史（原生物理米制、独立起始页门控、无步骤锁、不兼容 v1 工程格式）。
+ */
+import { create } from 'zustand'
+import { defaultLayerTransform, type LayerTransform } from '@/algo/geometry'
+import { DEFAULT_ATMOSPHERE, type AtmosphereDoc } from '@/atmosphere/model'
+import { DEFAULT_FOCUS, type FocusDoc } from '@/focus/model'
+import { DEFAULT_FUSION, type FusionDoc, type FusionSection } from '@/fusion/model'
+import { IDENTITY_WARP, type CharWarp } from '@/fusion/warp'
+import type { LocalMask } from '@/grade/mask'
+import {
+  DEFAULT_GRADE,
+  MAX_BLEND_LAYERS,
+  newBlendLayer,
+  type BasicAdjust,
+  type BlendLayer,
+  type ColorWheel,
+  type CreativeGrade,
+  type GradeDoc,
+  type GradeLevel,
+  type SplitToning,
+  type WheelKey,
+} from '@/grade/model'
+import { DEFAULT_POST, type PostDoc } from '@/grade/post'
+import { DEFAULT_LIGHTING, MAX_LIGHTS, type Light, type LightingDoc } from '@/lighting/model'
+import { DEFAULT_SCENE, type SceneSpatialDoc } from '@/spatial/camera'
+import type { AssetRef } from './assets'
+
+export interface DocState {
+  formatVersion: 2
+  background: AssetRef | null
+  character: AssetRef | null
+  /** 统一物理米制相机与姿态（无确认锁、无 1.6 m 假地板） */
+  scene: SceneSpatialDoc
+  charTransform: LayerTransform
+  charWarp: CharWarp
+  lighting: LightingDoc
+  fusion: FusionDoc
+  focus: FocusDoc
+  atmosphere: AtmosphereDoc
+  grade: GradeDoc
+  masks: LocalMask[]
+  post: PostDoc
+}
+
+export function createInitialDoc(): DocState {
+  return {
+    formatVersion: 2,
+    background: null,
+    character: null,
+    scene: { ...DEFAULT_SCENE },
+    charTransform: { x: 0, y: 0, scale: 1, rotation: 0, flipX: false },
+    charWarp: IDENTITY_WARP,
+    lighting: { ...DEFAULT_LIGHTING, lights: [] },
+    fusion: {
+      colorMatch: { ...DEFAULT_FUSION.colorMatch },
+      relight: { ...DEFAULT_FUSION.relight },
+      normals: { ...DEFAULT_FUSION.normals },
+      edge: { ...DEFAULT_FUSION.edge },
+      shadow: { ...DEFAULT_FUSION.shadow },
+      grounding: { ...DEFAULT_FUSION.grounding },
+      backgroundRelight: { ...DEFAULT_FUSION.backgroundRelight },
+      depthMeters: null,
+      autoDepthScale: true,
+      ground: null,
+    },
+    focus: {
+      dof: { ...DEFAULT_FOCUS.dof },
+      target: null,
+      thickness: DEFAULT_FOCUS.thickness,
+      occlusion: { ...DEFAULT_FOCUS.occlusion, regions: [] },
+    },
+    atmosphere: {
+      fog: { ...DEFAULT_ATMOSPHERE.fog },
+      dust: { ...DEFAULT_ATMOSPHERE.dust },
+    },
+    grade: {
+      levels: {
+        background: { ...DEFAULT_GRADE.levels.background },
+        character: { ...DEFAULT_GRADE.levels.character },
+        global: { ...DEFAULT_GRADE.levels.global },
+      },
+      creative: {
+        ...DEFAULT_GRADE.creative,
+        wheels: {
+          lift: { ...DEFAULT_GRADE.creative.wheels.lift },
+          gamma: { ...DEFAULT_GRADE.creative.wheels.gamma },
+          gain: { ...DEFAULT_GRADE.creative.wheels.gain },
+        },
+        split: {
+          shadow: { ...DEFAULT_GRADE.creative.split.shadow },
+          highlight: { ...DEFAULT_GRADE.creative.split.highlight },
+          balance: DEFAULT_GRADE.creative.split.balance,
+        },
+        layers: [],
+      },
+    },
+    masks: [],
+    post: { ...DEFAULT_POST },
+  }
+}
+
+export const initialDoc: DocState = createInitialDoc()
+
+const MAX_HISTORY = 80
+
+interface AppStore {
+  /** 是否已通过起始页进入工作台（需要背景与立绘均已就绪） */
+  started: boolean
+  doc: DocState
+  past: DocState[]
+  future: DocState[]
+  gestureBase: DocState | null
+  start: () => boolean
+  exitToLanding: () => void
+  loadDoc: (doc: DocState, enterWorkbench?: boolean) => void
+  beginGesture: () => void
+  endGesture: () => void
+  undo: () => void
+  redo: () => void
+  update: (fn: (doc: DocState) => DocState, record?: boolean) => void
+  setBackground: (ref: AssetRef) => void
+  setCharacter: (ref: AssetRef) => void
+  patchScene: (patch: Partial<SceneSpatialDoc>, record?: boolean) => void
+  setCharTransform: (patch: Partial<LayerTransform>, record?: boolean) => void
+  setCharWarp: (warp: CharWarp, record?: boolean) => void
+  replaceLights: (lights: Light[], analyzedFor: string | null, record?: boolean) => void
+  addLight: (light: Light) => void
+  updateLight: (id: string, patch: Partial<Light>, record?: boolean) => void
+  removeLight: (id: string) => void
+  setAmbient: (ambient: number, record?: boolean) => void
+  patchFusion: (patch: Partial<FusionDoc>, record?: boolean) => void
+  patchFusionSection: <K extends FusionSection>(section: K, patch: Partial<FusionDoc[K]>, record?: boolean) => void
+  patchFocus: (patch: Partial<FocusDoc>, record?: boolean) => void
+  patchDof: (patch: Partial<FocusDoc['dof']>, record?: boolean) => void
+  patchOcclusion: (patch: Partial<FocusDoc['occlusion']>, record?: boolean) => void
+  patchAtmosphere: (section: 'fog' | 'dust', patch: Partial<AtmosphereDoc['fog']> | Partial<AtmosphereDoc['dust']>, record?: boolean) => void
+  patchGradeLevel: (level: GradeLevel, patch: Partial<BasicAdjust>, record?: boolean) => void
+  patchGradeCreative: (patch: Partial<CreativeGrade>, record?: boolean) => void
+  updateGradeWheel: (key: WheelKey, patch: Partial<ColorWheel>, record?: boolean) => void
+  updateGradeSplit: (patch: Partial<SplitToning>, record?: boolean) => void
+  addBlendLayer: () => void
+  updateBlendLayer: (id: string, patch: Partial<Omit<BlendLayer, 'id'>>, record?: boolean) => void
+  removeBlendLayer: (id: string) => void
+  moveBlendLayer: (id: string, dir: -1 | 1) => void
+  patchPost: (patch: Partial<PostDoc>, record?: boolean) => void
+  resetDocument: () => void
+}
+
+function commitDoc(state: AppStore, next: DocState, record: boolean): Partial<AppStore> {
+  if (next === state.doc) return {}
+  if (!record || state.gestureBase !== null) return { doc: next }
+  const past = state.past.length >= MAX_HISTORY ? [...state.past.slice(1), state.doc] : [...state.past, state.doc]
+  return { doc: next, past, future: [] }
+}
+
+export const useApp = create<AppStore>((set, get) => ({
+  started: false,
+  doc: createInitialDoc(),
+  past: [],
+  future: [],
+  gestureBase: null,
+
+  start: () => {
+    const { background, character } = get().doc
+    if (!background || !character) return false
+    set({ started: true })
+    return true
+  },
+
+  exitToLanding: () => set({ started: false }),
+
+  loadDoc: (doc, enterWorkbench = true) =>
+    set({
+      doc,
+      past: [],
+      future: [],
+      gestureBase: null,
+      started: enterWorkbench && !!doc.background && !!doc.character,
+    }),
+
+  beginGesture: () => set((s) => (s.gestureBase === null ? { gestureBase: s.doc } : {})),
+
+  endGesture: () =>
+    set((s) => {
+      if (s.gestureBase === null) return {}
+      if (s.gestureBase === s.doc) return { gestureBase: null }
+      const past = s.past.length >= MAX_HISTORY ? [...s.past.slice(1), s.gestureBase] : [...s.past, s.gestureBase]
+      return { gestureBase: null, past, future: [] }
+    }),
+
+  undo: () =>
+    set((s) => {
+      if (s.past.length === 0) return {}
+      const prev = s.past[s.past.length - 1]
+      return { doc: prev, past: s.past.slice(0, -1), future: [s.doc, ...s.future], gestureBase: null }
+    }),
+
+  redo: () =>
+    set((s) => {
+      if (s.future.length === 0) return {}
+      const next = s.future[0]
+      return { doc: next, past: [...s.past, s.doc], future: s.future.slice(1), gestureBase: null }
+    }),
+
+  update: (fn, record = true) => set((s) => commitDoc(s, fn(s.doc), record)),
+
+  setBackground: (ref) =>
+    set((s) => {
+      const ch = s.doc.character
+      const charTransform = ch ? defaultLayerTransform(ref, ch) : s.doc.charTransform
+      const next: DocState = {
+        ...s.doc,
+        background: ref,
+        charTransform,
+        scene: { ...DEFAULT_SCENE },
+        fusion: { ...s.doc.fusion, depthMeters: null },
+        focus: { ...s.doc.focus, target: null },
+        lighting: { ...s.doc.lighting, analyzedFor: null },
+      }
+      return commitDoc(s, next, s.started)
+    }),
+
+  setCharacter: (ref) =>
+    set((s) => {
+      const bg = s.doc.background
+      const charTransform = bg
+        ? defaultLayerTransform(bg, ref)
+        : { x: ref.width / 2, y: ref.height / 2, scale: 1, rotation: 0, flipX: false }
+      const next: DocState = {
+        ...s.doc,
+        character: ref,
+        charTransform,
+        charWarp: IDENTITY_WARP,
+        fusion: { ...s.doc.fusion, depthMeters: null, ground: null },
+        focus: { ...s.doc.focus, target: null },
+      }
+      return commitDoc(s, next, s.started)
+    }),
+
+  patchScene: (patch, record = true) =>
+    set((s) => commitDoc(s, { ...s.doc, scene: { ...s.doc.scene, ...patch } }, record)),
+
+  setCharTransform: (patch, record = true) =>
+    set((s) => commitDoc(s, { ...s.doc, charTransform: { ...s.doc.charTransform, ...patch } }, record)),
+
+  setCharWarp: (charWarp, record = true) => set((s) => commitDoc(s, { ...s.doc, charWarp }, record)),
+
+  replaceLights: (lights, analyzedFor, record = false) =>
+    set((s) =>
+      commitDoc(
+        s,
+        { ...s.doc, lighting: { ...s.doc.lighting, lights: lights.slice(0, MAX_LIGHTS), analyzedFor } },
+        record,
+      ),
+    ),
+
+  addLight: (light) =>
+    set((s) => {
+      if (s.doc.lighting.lights.length >= MAX_LIGHTS) return {}
+      return commitDoc(s, { ...s.doc, lighting: { ...s.doc.lighting, lights: [...s.doc.lighting.lights, light] } }, true)
+    }),
+
+  updateLight: (id, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          lighting: {
+            ...s.doc.lighting,
+            lights: s.doc.lighting.lights.map((l) => (l.id === id ? { ...l, ...patch } : l)),
+          },
+        },
+        record,
+      ),
+    ),
+
+  removeLight: (id) =>
+    set((s) =>
+      commitDoc(
+        s,
+        { ...s.doc, lighting: { ...s.doc.lighting, lights: s.doc.lighting.lights.filter((l) => l.id !== id) } },
+        true,
+      ),
+    ),
+
+  setAmbient: (ambient, record = true) =>
+    set((s) => commitDoc(s, { ...s.doc, lighting: { ...s.doc.lighting, ambient } }, record)),
+
+  patchFusion: (patch, record = true) =>
+    set((s) => commitDoc(s, { ...s.doc, fusion: { ...s.doc.fusion, ...patch } }, record)),
+
+  patchFusionSection: (section, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        { ...s.doc, fusion: { ...s.doc.fusion, [section]: { ...s.doc.fusion[section], ...patch } } },
+        record,
+      ),
+    ),
+
+  patchFocus: (patch, record = true) =>
+    set((s) => commitDoc(s, { ...s.doc, focus: { ...s.doc.focus, ...patch } }, record)),
+
+  patchDof: (patch, record = true) =>
+    set((s) => commitDoc(s, { ...s.doc, focus: { ...s.doc.focus, dof: { ...s.doc.focus.dof, ...patch } } }, record)),
+
+  patchOcclusion: (patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        { ...s.doc, focus: { ...s.doc.focus, occlusion: { ...s.doc.focus.occlusion, ...patch } } },
+        record,
+      ),
+    ),
+
+  patchAtmosphere: (section, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        { ...s.doc, atmosphere: { ...s.doc.atmosphere, [section]: { ...s.doc.atmosphere[section], ...patch } } },
+        record,
+      ),
+    ),
+
+  patchGradeLevel: (level, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          grade: {
+            ...s.doc.grade,
+            levels: { ...s.doc.grade.levels, [level]: { ...s.doc.grade.levels[level], ...patch } },
+          },
+        },
+        record,
+      ),
+    ),
+
+  patchGradeCreative: (patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        { ...s.doc, grade: { ...s.doc.grade, creative: { ...s.doc.grade.creative, ...patch } } },
+        record,
+      ),
+    ),
+
+  updateGradeWheel: (key, patch, record = true) =>
+    set((s) => {
+      const c = s.doc.grade.creative
+      return commitDoc(
+        s,
+        {
+          ...s.doc,
+          grade: {
+            ...s.doc.grade,
+            creative: { ...c, wheels: { ...c.wheels, [key]: { ...c.wheels[key], ...patch } } },
+          },
+        },
+        record,
+      )
+    }),
+
+  updateGradeSplit: (patch, record = true) =>
+    set((s) => {
+      const c = s.doc.grade.creative
+      return commitDoc(
+        s,
+        {
+          ...s.doc,
+          grade: {
+            ...s.doc.grade,
+            creative: { ...c, split: { ...c.split, ...patch } },
+          },
+        },
+        record,
+      )
+    }),
+
+  addBlendLayer: () =>
+    set((s) => {
+      const layers = s.doc.grade.creative.layers
+      if (layers.length >= MAX_BLEND_LAYERS) return {}
+      return commitDoc(
+        s,
+        {
+          ...s.doc,
+          grade: { ...s.doc.grade, creative: { ...s.doc.grade.creative, layers: [...layers, newBlendLayer()] } },
+        },
+        true,
+      )
+    }),
+
+  updateBlendLayer: (id, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          grade: {
+            ...s.doc.grade,
+            creative: {
+              ...s.doc.grade.creative,
+              layers: s.doc.grade.creative.layers.map((l) => (l.id === id ? { ...l, ...patch } : l)),
+            },
+          },
+        },
+        record,
+      ),
+    ),
+
+  removeBlendLayer: (id) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          grade: {
+            ...s.doc.grade,
+            creative: {
+              ...s.doc.grade.creative,
+              layers: s.doc.grade.creative.layers.filter((l) => l.id !== id),
+            },
+          },
+        },
+        true,
+      ),
+    ),
+
+  moveBlendLayer: (id, dir) =>
+    set((s) => {
+      const layers = [...s.doc.grade.creative.layers]
+      const i = layers.findIndex((l) => l.id === id)
+      const j = i + dir
+      if (i < 0 || j < 0 || j >= layers.length) return {}
+      ;[layers[i], layers[j]] = [layers[j], layers[i]]
+      return commitDoc(
+        s,
+        { ...s.doc, grade: { ...s.doc.grade, creative: { ...s.doc.grade.creative, layers } } },
+        true,
+      )
+    }),
+
+  patchPost: (patch, record = true) =>
+    set((s) => commitDoc(s, { ...s.doc, post: { ...s.doc.post, ...patch } }, record)),
+
+  resetDocument: () => set({ started: false, doc: createInitialDoc(), past: [], future: [], gestureBase: null }),
+}))

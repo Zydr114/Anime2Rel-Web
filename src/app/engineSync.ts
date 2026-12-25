@@ -1,0 +1,115 @@
+/**
+ * 将文档状态、深度结果、融合 Worker 统计、光源分析与 UI 视图状态自动同步到 GPU Engine。
+ */
+import { startAutoAnalysis } from '@/analysis/service'
+import { currentAtmosphereParams } from '@/atmosphere/service'
+import { startAutoDepth } from '@/depth/service'
+import type { Engine } from '@/engine/Engine'
+import { currentFocusParams, currentRegionMask } from '@/focus/service'
+import {
+  currentBackgroundRelightParams,
+  currentFusionParams,
+  currentMatte,
+  currentNormals,
+  currentShadowParams,
+  startAutoFusion,
+} from '@/fusion/service'
+import { maskParams } from '@/grade/mask'
+import { currentBrushMasks } from '@/grade/maskBrush'
+import { gradeParams } from '@/grade/params'
+import { postParams } from '@/grade/post'
+import { computeBallPreview } from '@/lighting/preview'
+import { depthScaleFor, isMetricDepth } from '@/spatial/depthScale'
+import { getDepthResult, useDepth, type DebugView } from '@/state/depth'
+import { characterInfo, useFusion } from '@/state/fusion'
+import { getAnalysis, useLighting } from '@/state/lighting'
+import { useApp } from '@/state/store'
+import { useUI } from '@/state/ui'
+
+function syncAll(engine: Engine): void {
+  const doc = useApp.getState().doc
+  const ui = useUI.getState()
+  const lightingState = useLighting.getState()
+
+  const bgDepth = getDepthResult(doc.background?.id)
+  const chDepth = getDepthResult(doc.character?.id)
+  const info = characterInfo(doc)
+
+  engine.setBackdrop(ui.colorMode)
+  engine.setDocument(doc)
+  engine.setDepth('background', bgDepth)
+  engine.setDepth('character', chDepth)
+  engine.setCharacterNormals(currentNormals(doc))
+  engine.setCharacterMatte(currentMatte(doc))
+  engine.setFusion(currentFusionParams(doc))
+  engine.setBackgroundRelight(currentBackgroundRelightParams(doc))
+  engine.setFocus(currentFocusParams(doc))
+  engine.setOcclusionRegions(currentRegionMask(doc))
+  engine.setShadow(currentShadowParams(doc))
+  engine.setAtmosphere(currentAtmosphereParams(doc))
+  engine.setGrade(doc.background ? gradeParams(doc.grade) : null)
+  engine.setMasks(doc.masks.length ? maskParams(doc.masks) : null)
+  engine.setBrushMasks(currentBrushMasks(doc))
+  engine.setPost(
+    doc.background
+      ? postParams(doc.post, doc.lighting, doc.background, doc.scene.fovDeg, {
+          blades: doc.focus.dof.blades,
+          rotation: doc.focus.dof.rotation,
+        })
+      : null,
+  )
+
+  const analysis = getAnalysis(doc.background?.id)
+  engine.setBallPreview(
+    ui.pane === 'fusion' && lightingState.showBall && ui.viewMode === 'composite'
+      ? computeBallPreview(doc, analysis, bgDepth, info?.bbox)
+      : null,
+  )
+
+  const debugView: DebugView =
+    ui.viewMode === 'depth' || ui.viewMode === 'normal' || ui.viewMode === 'sky' ? ui.viewMode : 'composite'
+  const scale = depthScaleFor(bgDepth, doc.scene.scaleFactor)
+  engine.setDebug({
+    view: debugView,
+    overlay: 1,
+    edgeAlign: true,
+    depthScale: scale,
+    metricOverlay: debugView === 'depth' && isMetricDepth(bgDepth),
+  })
+
+  const compare = !ui.comparing ? 'off' : ui.pane === 'post' ? 'grade' : 'raw'
+  engine.setDisplay({
+    compare,
+    showNormals: ui.pane === 'fusion' && ui.showNormals && ui.viewMode === 'composite',
+    showMask: ui.pane === 'place' && ui.showOcclusionMask && ui.viewMode === 'composite',
+    original: false,
+    relief: false,
+    distortion: ui.pane === 'post' && ui.viewMode === 'composite',
+    maskOverlay: -1,
+    hideCharacter: ui.pane === 'scene',
+  })
+}
+
+export function startEngineSync(engine: Engine): () => void {
+  const stopDepth = startAutoDepth()
+  const stopAnalysis = startAutoAnalysis()
+  const stopFusion = startAutoFusion()
+
+  const sync = () => syncAll(engine)
+  sync()
+
+  const unsubs = [
+    useApp.subscribe(sync),
+    useDepth.subscribe(sync),
+    useFusion.subscribe(sync),
+    useLighting.subscribe(sync),
+    useUI.subscribe(sync),
+  ]
+
+  return () => {
+    for (const u of unsubs) u()
+    stopDepth()
+    stopAnalysis()
+    stopFusion()
+  }
+}

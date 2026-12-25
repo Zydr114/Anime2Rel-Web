@@ -1,0 +1,347 @@
+/**
+ * 背景同步重光照的着色器参数换算（纯函数，GPU 实现见 src/engine/bgRelight.ts）。
+ *
+ * 核心原则（退光取代而非叠加）：
+ * - 照片本身已烘焙原始光照 E_base(P, N)（来自背景自动分析的环境 SH 与原始候选光源）；
+ * - 「取代原光（replace）」模式以 E_curr / E_base 进行正则化比值重打光：
+ *   * 未改动分析光源时 E_curr ≡ E_base，比值恒为 1，绝不对原背景二次叠加光照、阴影或高光；
+ *   * 移动、改色、减弱或关闭分析光源时，自动从背景中退掉原光照并用新光照取代；
+ *   * 手动新增光源时，以增量方式叠加漫反射、柔和间接补光、GGX Fresnel 高光与多光源屏幕空间阴影。
+ * - 「仅新光源（newOnly）」模式把分析光源固定视作原图已有光照，仅让手动新增光源（origin === null）参与背景重光照，
+ *   防止微调分析误差校准立绘时误改原背景。
+ */
+import { normalize, unproject, type DepthScale } from '@/algo/camera'
+import { luminance } from '@/algo/cat'
+import { clamp, type Point, type Size } from '@/algo/geometry'
+import { focalLength } from '@/algo/normals'
+import { evalSh, type ShRgb, type Vec3 } from '@/algo/sh'
+import { pointAttenuation, wrapDiffuse } from '@/algo/shading'
+import type { LightCandidate } from '@/analysis/protocol'
+import { POINT_ENABLE_CONFIDENCE, pointLightRadius, type Light, type LightingDoc } from '@/lighting/model'
+import type { BackgroundRelightMode, FusionDoc } from './model'
+import { FUSION_LIGHTS, type FusionLight } from './params'
+
+/** 传给着色器的基准分析光源上限（自动分析最多输出 MAX_CANDIDATES = 3 盏） */
+export const BG_BASE_LIGHTS = 4
+/** 同时参与背景深度感知屏幕空间阴影的增量光源上限 */
+export const BG_SHADOW_LIGHTS = 3
+
+/** SH L0 常量基函数值 Y_0^0 = 1 / (2√π) */
+const SH_L0 = 0.282095
+
+export interface BackgroundRelightLight extends FusionLight {
+  /**
+   * 相对原图烘焙光照的增量/变动权重 [0, 1]：
+   * 0 = 未改动的原图分析光源（不投射二次阴影、不加假高光）；
+   * 1 = 用户新增光源或显著旋转/移位/变色/提亮后的光源。
+   */
+  deltaWeight: number
+}
+
+export interface BackgroundRelightParams {
+  enabled: boolean
+  mode: BackgroundRelightMode
+  strength: number
+  shadow: number
+  specular: number
+  focal: number
+  depthScale: DepthScale
+  /** 原图烘焙基准环境 SH 与基准光源（比值分母 E_base） */
+  baseAmbient: ShRgb
+  baseLights: FusionLight[]
+  /** 目标环境 SH 与目标光源（比值分子 E_curr） */
+  ambient: ShRgb
+  lights: BackgroundRelightLight[]
+  /** 最多 3 盏增量/变动主光源在 lights 中的索引（−1 为空位） */
+  shadowLightIndices: [number, number, number]
+  /** 基准光照在参考点的正面半球平均亮度，用于暗部防噪正则化与高光曝光归一化 */
+  baseRefLuma: number
+  referenceDistance: number
+}
+
+/** 余弦加权的正面半球采样（Fibonacci 螺旋），与 src/fusion/params.ts 一致 */
+const HEMISPHERE_SAMPLES = 128
+const HEMISPHERE: Vec3[] = Array.from({ length: HEMISPHERE_SAMPLES }, (_, i) => {
+  const u = (i + 0.5) / HEMISPHERE_SAMPLES
+  const r = Math.sqrt(u)
+  const phi = i * Math.PI * (3 - Math.sqrt(5))
+  return [r * Math.cos(phi), r * Math.sin(phi), Math.sqrt(1 - u)]
+})
+
+export interface BackgroundRelightInputs {
+  backgroundRelight: FusionDoc['backgroundRelight']
+  lighting: LightingDoc
+  fovDeg: number
+  size: Size
+  /** 背景分析得到的原始环境球谐（未乘 lighting.ambient） */
+  ambient: ArrayLike<number> | undefined
+  /** 背景分析得到的原始候选光源列表（作为照片烘焙光照的不可变基准） */
+  baselineCandidates?: readonly LightCandidate[]
+  /** 参考位置（有立绘时为立绘中心与深度，否则为画面中心与中位深度） */
+  center: Point
+  depth: number
+  depthScale: DepthScale
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / Math.max(edge1 - edge0, 1e-6), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+
+function vec3Dist(a: Vec3, b: Vec3): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+}
+
+function toFusionLight(light: Pick<Light, 'type' | 'direction' | 'position' | 'color' | 'intensity' | 'softness' | 'radius'>, size: Size, fovDeg: number, depthScale: DepthScale, referenceDistance: number): FusionLight {
+  const color: Vec3 = [light.color[0] * light.intensity, light.color[1] * light.intensity, light.color[2] * light.intensity]
+  const radius = pointLightRadius(light, referenceDistance)
+  if (light.type === 'directional') {
+    return { type: 0, vector: normalize(light.direction), color, softness: light.softness, radius }
+  }
+  return {
+    type: 1,
+    vector: unproject(light.position, light.position.depth, size, fovDeg, depthScale),
+    color,
+    softness: light.softness,
+    radius,
+  }
+}
+
+function baselineFromCandidates(candidates: readonly LightCandidate[], size: Size, fovDeg: number, depthScale: DepthScale, referenceDistance: number): FusionLight[] {
+  const firstDirectional = candidates.findIndex((c) => c.type === 'directional')
+  const active: FusionLight[] = []
+  for (let i = 0; i < candidates.length && active.length < BG_BASE_LIGHTS; i++) {
+    const c = candidates[i]
+    const enabled = c.type === 'directional' ? i === firstDirectional : c.confidence >= POINT_ENABLE_CONFIDENCE
+    if (!enabled) continue
+    const position = c.position ? { x: c.position.u * size.width, y: c.position.v * size.height, depth: c.position.depth } : { x: size.width / 2, y: size.height / 2, depth: 0.5 }
+    active.push(
+      toFusionLight(
+        {
+          type: c.type,
+          direction: c.direction,
+          position,
+          color: c.color,
+          intensity: c.intensity,
+          softness: c.softness,
+          radius: null,
+        },
+        size,
+        fovDeg,
+        depthScale,
+        referenceDistance,
+      ),
+    )
+  }
+  return active
+}
+
+function effectiveAtPoint(light: FusionLight, at: Vec3): { direction: Vec3; color: Vec3 } {
+  if (light.type === 0) return { direction: light.vector, color: light.color }
+  const v: Vec3 = [light.vector[0] - at[0], light.vector[1] - at[1], light.vector[2] - at[2]]
+  const k = pointAttenuation(Math.hypot(...v), light.radius)
+  return { direction: normalize(v), color: [light.color[0] * k, light.color[1] * k, light.color[2] * k] }
+}
+
+function hemisphereRefLuma(ambient: ShRgb, lights: readonly FusionLight[], at: Vec3): number {
+  const atCenter = lights.map((l) => effectiveAtPoint(l, at))
+  const ref: Vec3 = [0, 0, 0]
+  for (const n of HEMISPHERE) {
+    const s = evalSh(ambient, n).map((v) => Math.max(0, v))
+    atCenter.forEach((l, i) => {
+      const d = wrapDiffuse(n[0] * l.direction[0] + n[1] * l.direction[1] + n[2] * l.direction[2], lights[i].softness)
+      for (let c = 0; c < 3; c++) s[c] += l.color[c] * d
+    })
+    for (let c = 0; c < 3; c++) ref[c] += s[c] / HEMISPHERE.length
+  }
+  return luminance(ref)
+}
+
+function makeConstantSh(lumaValue: number): ShRgb {
+  const sh = new Float64Array(27)
+  const c = lumaValue / SH_L0
+  sh[0] = c
+  sh[1] = c
+  sh[2] = c
+  return sh
+}
+
+function lightsMatch(a: FusionLight, b: FusionLight): boolean {
+  if (a.type !== b.type) return false
+  if (Math.abs(a.softness - b.softness) > 1e-3) return false
+  if (vec3Dist(a.color, b.color) > 1e-3) return false
+  if (a.type === 0) {
+    const d = a.vector[0] * b.vector[0] + a.vector[1] * b.vector[1] + a.vector[2] * b.vector[2]
+    return d > 1 - 1e-5
+  }
+  return vec3Dist(a.vector, b.vector) < 1e-3 && Math.abs(a.radius - b.radius) < 1e-3
+}
+
+function sameLightSet(curr: readonly FusionLight[], base: readonly FusionLight[]): boolean {
+  if (curr.length !== base.length) return false
+  const used = new Uint8Array(base.length)
+  for (const c of curr) {
+    let found = -1
+    for (let j = 0; j < base.length; j++) {
+      if (!used[j] && lightsMatch(c, base[j])) {
+        found = j
+        break
+      }
+    }
+    if (found < 0) return false
+    used[found] = 1
+  }
+  return true
+}
+
+/**
+ * 评估一盏当前光源相对于原图基准的增量权重 [0, 1]：
+ * - 非分析光源（origin === null）恒为 1；
+ * - 未改动或仅调暗的分析光源返回 0（退光但不产生二次阴影和假高光）；
+ * - 旋转、移位、变色或提亮的分析光源平滑过渡到 1。
+ */
+function computeDeltaWeight(curr: FusionLight, baseLights: readonly FusionLight[], isAnalyzed: boolean): number {
+  if (!isAnalyzed) return 1
+  let best: FusionLight | null = null
+  let bestScore = Infinity
+  for (const b of baseLights) {
+    if (b.type !== curr.type) continue
+    const geom =
+      curr.type === 0
+        ? Math.acos(clamp(curr.vector[0] * b.vector[0] + curr.vector[1] * b.vector[1] + curr.vector[2] * b.vector[2], -1, 1))
+        : vec3Dist(curr.vector, b.vector) / Math.max(b.radius, 0.25)
+    const score = geom + vec3Dist(curr.color, b.color) * 0.5
+    if (score < bestScore) {
+      bestScore = score
+      best = b
+    }
+  }
+  if (!best) return 1
+
+  let geomDiff: number
+  if (curr.type === 0) {
+    const angle = Math.acos(clamp(curr.vector[0] * best.vector[0] + curr.vector[1] * best.vector[1] + curr.vector[2] * best.vector[2], -1, 1))
+    geomDiff = angle / ((15 * Math.PI) / 180)
+  } else {
+    const posDiff = vec3Dist(curr.vector, best.vector) / Math.max(curr.radius * 0.35, 0.25)
+    const radDiff = (Math.abs(curr.radius - best.radius) / Math.max(best.radius, 0.25)) * 0.5
+    geomDiff = Math.max(posDiff, radDiff)
+  }
+
+  const currLuma = Math.max(luminance(curr.color), 1e-6)
+  const baseLuma = Math.max(luminance(best.color), 1e-6)
+  const brighten = Math.max(0, currLuma - baseLuma) / Math.max(baseLuma, 0.08)
+  const chromaDiff =
+    Math.hypot(
+      curr.color[0] / currLuma - best.color[0] / baseLuma,
+      curr.color[1] / currLuma - best.color[1] / baseLuma,
+      curr.color[2] / currLuma - best.color[2] / baseLuma,
+    ) * 1.4
+
+  const change = Math.max(geomDiff, brighten, chromaDiff)
+  return smoothstep(0.03, 0.28, change)
+}
+
+function selectShadowLights(lights: readonly BackgroundRelightLight[], at: Vec3): [number, number, number] {
+  const scored: { index: number; score: number }[] = []
+  lights.forEach((l, index) => {
+    if (l.deltaWeight <= 0.02) return
+    const eff = effectiveAtPoint(l, at)
+    const score = l.deltaWeight * luminance(eff.color)
+    if (score > 1e-5) scored.push({ index, score })
+  })
+  scored.sort((a, b) => b.score - a.score)
+  return [scored[0]?.index ?? -1, scored[1]?.index ?? -1, scored[2]?.index ?? -1]
+}
+
+export function backgroundRelightParams(input: BackgroundRelightInputs): BackgroundRelightParams {
+  const { backgroundRelight: bg, lighting, size, fovDeg, depthScale } = input
+  const focal = focalLength(size.width, size.height, fovDeg)
+  const at = unproject(input.center, input.depth, size, fovDeg, depthScale)
+  const referenceDistance = Math.max(Math.hypot(...at), 1e-4)
+  const mode: BackgroundRelightMode = bg.mode ?? 'replace'
+
+  const rawBaseAmbient: ShRgb = Float64Array.from(input.ambient ?? new Array<number>(27).fill(0))
+  const hasRawAmbient = hemisphereRefLuma(rawBaseAmbient, [], at) > 1e-5
+
+  let baseAmbient: ShRgb
+  let currAmbient: ShRgb
+  let baseLights: FusionLight[]
+  let currLights: BackgroundRelightLight[]
+  let baseRefLuma: number
+  let hasChanges: boolean
+
+  if (mode === 'newOnly') {
+    const newEnabled = lighting.lights.filter((l) => l.enabled && l.origin === null).slice(0, FUSION_LIGHTS)
+    const analyzedEnabled = lighting.lights.filter((l) => l.enabled && l.origin !== null)
+    const newFusion: BackgroundRelightLight[] = newEnabled.map((l) => ({
+      ...toFusionLight(l, size, fovDeg, depthScale, referenceDistance),
+      deltaWeight: 1,
+    }))
+    const keepBaseCount = Math.min(analyzedEnabled.length, BG_BASE_LIGHTS, FUSION_LIGHTS - newFusion.length)
+    baseLights = analyzedEnabled.slice(0, keepBaseCount).map((l) => toFusionLight(l, size, fovDeg, depthScale, referenceDistance))
+    currLights = [...newFusion, ...baseLights.map((b) => ({ ...b, deltaWeight: 0 }))]
+
+    baseAmbient = Float64Array.from(rawBaseAmbient)
+    baseRefLuma = hemisphereRefLuma(baseAmbient, baseLights, at)
+    if (baseRefLuma < 1e-4) {
+      const newLuma = hemisphereRefLuma(new Float64Array(27), newFusion, at)
+      baseAmbient = makeConstantSh(Math.max(newLuma * 0.5, 0.25))
+      baseRefLuma = hemisphereRefLuma(baseAmbient, baseLights, at)
+    }
+    currAmbient = Float64Array.from(baseAmbient)
+    hasChanges = newFusion.length > 0
+  } else {
+    // replace 模式：以分析出的原始光照为基准，用当前场景光照比值取代
+    baseLights = input.baselineCandidates
+      ? baselineFromCandidates(input.baselineCandidates, size, fovDeg, depthScale, referenceDistance)
+      : lighting.lights
+          .filter((l) => l.enabled && l.origin !== null)
+          .slice(0, BG_BASE_LIGHTS)
+          .map((l) => toFusionLight(l, size, fovDeg, depthScale, referenceDistance))
+
+    const enabledLights = lighting.lights.filter((l) => l.enabled).slice(0, FUSION_LIGHTS)
+    currLights = enabledLights.map((l) => {
+      const f = toFusionLight(l, size, fovDeg, depthScale, referenceDistance)
+      return { ...f, deltaWeight: computeDeltaWeight(f, baseLights, l.origin !== null) }
+    })
+
+    baseAmbient = Float64Array.from(rawBaseAmbient)
+    currAmbient = Float64Array.from(rawBaseAmbient, (v) => v * lighting.ambient)
+    baseRefLuma = hemisphereRefLuma(baseAmbient, baseLights, at)
+
+    const ambientSame = !hasRawAmbient || Math.abs(lighting.ambient - 1) < 1e-4
+    const lightsSame = sameLightSet(currLights, baseLights)
+    hasChanges = !(ambientSame && lightsSame)
+
+    // 尚未有背景分析基准、但用户手动添加了新光源时，用中性环境光作为基准，避免除零
+    if (baseRefLuma < 1e-4 && currLights.length > 0) {
+      const currLuma = hemisphereRefLuma(new Float64Array(27), currLights, at)
+      const neutral = Math.max(currLuma * 0.5, 0.25)
+      baseAmbient = makeConstantSh(neutral)
+      currAmbient = makeConstantSh(neutral * lighting.ambient)
+      baseRefLuma = hemisphereRefLuma(baseAmbient, baseLights, at)
+    }
+  }
+
+  const shadowLightIndices = selectShadowLights(currLights, at)
+  const lit = baseRefLuma > 1e-4 && hasChanges
+  const enabled = bg.enabled && lit && bg.strength > 0
+
+  return {
+    enabled,
+    mode,
+    strength: enabled ? bg.strength : 0,
+    shadow: enabled ? bg.shadow : 0,
+    specular: enabled ? bg.specular / Math.max(baseRefLuma, 0.08) : 0,
+    focal,
+    depthScale,
+    baseAmbient,
+    baseLights,
+    ambient: currAmbient,
+    lights: currLights,
+    shadowLightIndices,
+    baseRefLuma: Math.max(baseRefLuma, 1e-4),
+    referenceDistance,
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+.DS_Store
+*.log
+*.local
+
+# 本地导出的深度模型权重（通过 scripts/export-moge2-onnx.py 生成）
+public/models/
