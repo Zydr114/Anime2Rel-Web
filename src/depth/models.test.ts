@@ -70,11 +70,19 @@ describe('modelUrls', () => {
       `https://huggingface.co/${outdoor.repo}/resolve/${outdoor.revision}/depth_anything_v2_metric_vkitti_vits_518.onnx`,
     ])
 
-    // 本地自托管导出模型（无远端 ONNX 托管）无论选哪个源均自动回退到本站分片
+    // MoGe-2 已同时托管在 ModelScope（独立命名空间）与 Hugging Face，并支持本站自托管分片
     const moge = getModel('moge-2-vits-normal')
-    const mogeUrls = modelUrls('moge-2-vits-normal', 'fp16', 'modelscope', 'https://example.com/app/')
-    expect(mogeUrls).toHaveLength(4)
-    expect(mogeUrls[0]).toBe(`https://example.com/app/models/moge-2-vits-normal/${moge.revision.slice(0, 8)}/model_fp16.onnx.000`)
+    expect(hasModelSource('moge-2-vits-normal', 'modelscope')).toBe(true)
+    expect(hasModelSource('moge-2-vits-normal', 'hf')).toBe(true)
+    expect(modelUrls('moge-2-vits-normal', 'fp16', 'modelscope', 'https://example.com/app/')).toEqual([
+      `https://modelscope.cn/models/${moge.modelscopeRepo}/resolve/master/model_fp16.onnx`,
+    ])
+    expect(modelUrls('moge-2-vits-normal', 'fp16', 'hf', 'https://example.com/app/')).toEqual([
+      `https://huggingface.co/${moge.repo}/resolve/${moge.revision}/model_fp16.onnx`,
+    ])
+    const mogeSelfUrls = modelUrls('moge-2-vits-normal', 'fp16', 'self', 'https://example.com/app/')
+    expect(mogeSelfUrls).toHaveLength(4)
+    expect(mogeSelfUrls[0]).toBe(`https://example.com/app/models/moge-2-vits-normal/${moge.revision.slice(0, 8)}/model_fp16.onnx.000`)
   })
 })
 

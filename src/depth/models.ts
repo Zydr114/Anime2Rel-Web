@@ -24,6 +24,8 @@ export interface ModelSpec {
   id: ModelId
   name: string
   repo: string
+  /** 魔搭（ModelScope）仓库名与 Hugging Face 不同时单独指定 */
+  modelscopeRepo?: string
   upstreamUrl: string
   revision: string
   license: string
@@ -83,7 +85,7 @@ function remotePath(model: ModelSpec, file: string): string {
 function remoteUrl(model: ModelSpec, file: string, source: Exclude<ModelSource, 'self'>): string {
   const path = remotePath(model, file)
   if (source === 'modelscope' && model.sources.modelscope) {
-    return `https://modelscope.cn/models/${model.repo}/resolve/master/${path}`
+    return `https://modelscope.cn/models/${model.modelscopeRepo ?? model.repo}/resolve/master/${path}`
   }
   return `https://huggingface.co/${model.repo}/resolve/${model.revision}/${path}`
 }

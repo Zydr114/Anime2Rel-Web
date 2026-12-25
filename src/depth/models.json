@@ -5,9 +5,10 @@
     "moge-2-vits-normal": {
       "id": "moge-2-vits-normal",
       "name": "moge-2-vits-normal",
-      "repo": "microsoft/moge-2-vits-normal",
+      "repo": "Zydr/moge-2-vits-normal-onnx-fp16",
+      "modelscopeRepo": "Zydr114/moge-2-vits-normal-onnx-fp16",
       "upstreamUrl": "https://huggingface.co/microsoft/moge-2-vits-normal",
-      "revision": "3e105a1bb4e1b8e432f7533703854b9397fd8905",
+      "revision": "8d735c3435e15cc424bfafd86bb82b0ba7affcda",
       "license": "CC-BY-NC-SA-4.0",
       "architecture": "moge2",
       "depthType": "metric",
@@ -16,7 +17,7 @@
       "maxDepth": 80,
       "pathPrefix": "",
       "inputSize": { "mode": "dynamic", "shortSide": 448, "patch": 14, "maxAspect": 2.5 },
-      "sources": { "hf": false, "modelscope": false },
+      "sources": { "hf": true, "modelscope": true },
       "gpuOrder": ["fp16"],
       "cpuOrder": ["fp16"],
       "variants": {

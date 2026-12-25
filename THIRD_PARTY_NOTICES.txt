@@ -47,7 +47,7 @@ Anime2Rel 本身以 GNU General Public License v3.0 (GPL-3.0-or-later) 开源发
 - use-sync-external-store@1.7.0 (MIT) — https://github.com/react/react
 - zustand@5.1.1 (MIT) — https://github.com/pmndrs/zustand
 - ONNX Runtime Web (onnxruntime-web@1.30.0, WebAssembly & WebGPU runtime) (MIT) — https://github.com/microsoft/onnxruntime
-- moge-2-vits-normal 预训练深度模型权重 (ONNX microsoft/moge-2-vits-normal@3e105a1b) (CC-BY-NC-SA-4.0) — https://huggingface.co/microsoft/moge-2-vits-normal
+- moge-2-vits-normal 预训练深度模型权重 (ONNX Zydr/moge-2-vits-normal-onnx-fp16@8d735c34) (CC-BY-NC-SA-4.0) — https://huggingface.co/microsoft/moge-2-vits-normal
 - depth-anything-v2-metric-indoor-small 预训练深度模型权重 (ONNX Rishabh12j/depth-anything-v2-metric-indoor-small-ONNX@9997d351) (Apache-2.0) — https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf
 - depth-anything-v2-metric-outdoor-small 预训练深度模型权重 (ONNX k-okada/depth-anything-v2-metric-small-onnx@54944587) (Apache-2.0) — https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-VKITTI-Small
 - depth-anything-v2-small 预训练深度模型权重 (ONNX onnx-community/depth-anything-v2-small@4472b736) (Apache-2.0) — https://huggingface.co/depth-anything/Depth-Anything-V2-Small
@@ -9698,7 +9698,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------
-== moge-2-vits-normal 预训练深度模型权重 (ONNX microsoft/moge-2-vits-normal@3e105a1b)
+== moge-2-vits-normal 预训练深度模型权重 (ONNX Zydr/moge-2-vits-normal-onnx-fp16@8d735c34)
 License: CC-BY-NC-SA-4.0
 Repository / Upstream: https://huggingface.co/microsoft/moge-2-vits-normal
 

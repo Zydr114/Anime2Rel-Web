@@ -18,9 +18,9 @@ const MODEL_LABELS: Record<ModelId, string> = {
 }
 
 const SOURCE_LABELS: Record<ModelSource, string> = {
-  self: '本地自托管（推荐）',
+  modelscope: 'ModelScope 魔搭（默认 · 国内推荐）',
   hf: 'Hugging Face',
-  modelscope: 'ModelScope 魔搭',
+  self: '本站自托管',
 }
 
 const MODE_OPTIONS: readonly { value: ColorMode; label: string }[] = [

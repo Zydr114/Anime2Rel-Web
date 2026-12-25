@@ -1,6 +1,6 @@
 /** 深度估计运行时状态（模型加载状态、任务进度与结果缓存）。 */
 import { create } from 'zustand'
-import { DEFAULT_MODEL_ID, type Device, type ModelId, type ModelSource, type Precision } from '@/depth/models'
+import { DEFAULT_MODEL_ID, MODEL_SOURCES, type Device, type ModelId, type ModelSource, type Precision } from '@/depth/models'
 import type { AttemptFailure, DepthResult, EstimateTimings, LoadPhase, ModelInfo } from '@/depth/protocol'
 
 export type DebugView = 'composite' | 'depth' | 'normal' | 'sky' | 'focus'
@@ -41,7 +41,7 @@ const results = new Map<string, DepthResult>()
 export const useDepth = create<DepthStore>((set) => ({
   settings: {
     modelId: DEFAULT_MODEL_ID,
-    source: 'self',
+    source: MODEL_SOURCES[0],
     device: 'auto',
     precision: 'auto',
   },

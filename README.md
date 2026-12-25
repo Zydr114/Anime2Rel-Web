@@ -79,14 +79,8 @@ pnpm notices     # 重新生成仓库根目录 THIRD_PARTY_NOTICES.txt
 
 ### 深度模型权重
 
-仓库默认不包含本地二进制模型权重（`public/models/` 已忽略）：
-
-- **使用 MoGe-2（推荐）**：安装 [uv](https://docs.astral.sh/uv/) 后运行导出脚本，将 FP16 分片写入 `public/models/moge-2-vits-normal/`：
-  ```sh
-  uv run scripts/export-moge2-onnx.py
-  # 如需镜像可加：HF_ENDPOINT=https://hf-mirror.com uv run scripts/export-moge2-onnx.py
-  ```
-- **直接在线拉取**：也可在「设置 → 深度估计模型」中切换至 Depth Anything V2 系列模型并选择 Hugging Face 或 ModelScope 在线下载并缓存到浏览器。
+- **在线自动拉取（默认）**：首次使用时默认从魔搭 ModelScope 自动下载 `MoGe-2 ViT-S Normal`（FP16 约 67.4 MB，下载后永久缓存在浏览器中），也可在「设置 → 深度模型与推理引擎」中切换为 Hugging Face、本站自托管或 Depth Anything V2 系列模型。
+- **本站自托管 / 本地重新导出**：仓库默认忽略 `public/models/`。如需自托管分片，可运行 `node scripts/fetch-models.mjs` 拉取，或安装 [uv](https://docs.astral.sh/uv/) 后通过 `uv run scripts/export-moge2-onnx.py` 从上游重新导出。
 
 ## 协议
 
