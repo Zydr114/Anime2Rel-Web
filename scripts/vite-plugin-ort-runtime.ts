@@ -64,6 +64,9 @@ export function ortRuntime(): { main: Plugin; worker: Plugin } {
         const path = decodeURIComponent(req.url?.split('?')[0] ?? '').replace(/^\//, '')
         const asset = assets.find((a) => a.fileName === path)
         if (!asset) return next()
+        for (const [key, value] of Object.entries(server.config.server.headers ?? {})) {
+          if (value !== undefined) res.setHeader(key, value)
+        }
         res.setHeader('Content-Type', asset.contentType)
         res.setHeader('Content-Length', String(asset.data.length))
         res.end(asset.data)
