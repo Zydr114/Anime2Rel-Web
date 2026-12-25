@@ -4,7 +4,6 @@
  */
 import * as Comlink from 'comlink'
 import * as ort from 'onnxruntime-web/webgpu'
-import ortGlueUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url'
 import runtime from 'virtual:ort-runtime'
 import { toHalf } from '@/algo/half'
 import { cachedBytes, clearBlobCache, loadBlob } from '@/depth/blobStore'
@@ -105,7 +104,7 @@ function initRuntime(siteBase: string, onProgress: (p: LoadProgress) => void): P
     const urls = runtime.files.map((f) => new URL(f, siteBase).href)
     const { bytes } = await loadBlob({ urls, size: runtime.size, sha256: runtime.sha256 }, (loaded, total) => onProgress({ phase: 'runtime', loaded, total }))
     ort.env.wasm.wasmBinary = bytes
-    ort.env.wasm.wasmPaths = { mjs: new URL(ortGlueUrl, self.location.href).href }
+    ort.env.wasm.wasmPaths = { mjs: new URL(runtime.glue, siteBase).href }
     // 多线程需要跨源隔离（COOP/COEP）；留一半核心给页面
     threads = self.crossOriginIsolated ? Math.max(1, Math.min(8, Math.floor((navigator.hardwareConcurrency || 4) / 2))) : 1
     ort.env.wasm.numThreads = threads
