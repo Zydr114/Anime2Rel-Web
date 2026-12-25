@@ -1,5 +1,6 @@
 /** 工作台界面交互状态（5 分区自由导航、调色页签、画布工具、视图模式、主题与自动保存反馈）。 */
 import { create } from 'zustand'
+import { DEFAULT_DEPTH_COLORMAP, isDepthColormapId, type DepthColormapId } from '@/spatial/depthColormap'
 
 export type WorkbenchPane = 'scene' | 'place' | 'fusion' | 'post' | 'settings'
 export type PostSubTab = 'lens' | 'grade'
@@ -25,6 +26,24 @@ export interface ConfirmRequest {
 }
 
 export const TOUR_SEEN_KEY = 'a2r_v2_tour_seen'
+const DEPTH_COLORMAP_KEY = 'a2r_v2_depth_colormap'
+
+function loadDepthColormap(): DepthColormapId {
+  try {
+    const saved = window.localStorage.getItem(DEPTH_COLORMAP_KEY)
+    return isDepthColormapId(saved) ? saved : DEFAULT_DEPTH_COLORMAP
+  } catch {
+    return DEFAULT_DEPTH_COLORMAP
+  }
+}
+
+function saveDepthColormap(id: DepthColormapId): void {
+  try {
+    window.localStorage.setItem(DEPTH_COLORMAP_KEY, id)
+  } catch {
+    // 忽略无痕/禁用 localStorage 的环境
+  }
+}
 
 export function hasSeenTour(): boolean {
   try {
@@ -56,6 +75,7 @@ interface UIStore {
   exportOpen: boolean
   themePreset: ThemePreset
   colorMode: ColorMode
+  depthColormap: DepthColormapId
   dynamicSeed: string | null
   toast: ToastMessage | null
   zoomPercent: number
@@ -79,6 +99,7 @@ interface UIStore {
   setExportOpen: (open: boolean) => void
   setThemePreset: (preset: ThemePreset) => void
   setColorMode: (mode: ColorMode) => void
+  setDepthColormap: (colormap: DepthColormapId) => void
   setDynamicSeed: (seed: string | null) => void
   setZoomPercent: (pct: number) => void
   triggerZoom: (kind: 'in' | 'out' | 'fit') => void
@@ -110,6 +131,7 @@ export const useUI = create<UIStore>((set) => ({
   exportOpen: false,
   themePreset: 'champagne-film',
   colorMode: 'dark',
+  depthColormap: loadDepthColormap(),
   dynamicSeed: null,
   toast: null,
   zoomPercent: 100,
@@ -136,6 +158,10 @@ export const useUI = create<UIStore>((set) => ({
   setExportOpen: (exportOpen) => set({ exportOpen }),
   setThemePreset: (themePreset) => set({ themePreset }),
   setColorMode: (colorMode) => set({ colorMode }),
+  setDepthColormap: (depthColormap) => {
+    saveDepthColormap(depthColormap)
+    set({ depthColormap })
+  },
   setDynamicSeed: (dynamicSeed) => set({ dynamicSeed }),
   setZoomPercent: (zoomPercent) => set({ zoomPercent }),
   triggerZoom: (kind) => set({ zoomAction: { seq: ++zoomSeq, kind } }),

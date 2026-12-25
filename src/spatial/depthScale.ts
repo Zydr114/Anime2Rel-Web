@@ -44,3 +44,28 @@ export function sceneRangeMeters(depth: DepthResult | undefined, scaleFactor = 1
   }
   return { min: 0.5 * s, max: 15 * s }
 }
+
+/** 深度视图在大景深跨度（max/min > 8）时自动切为对数距离映射，室内/中近景用线性距离映射 */
+export const DEPTH_LOG_RATIO_THRESHOLD = 8
+
+export function depthDisplayIsLog(range: { min: number; max: number }): boolean {
+  return range.max / Math.max(range.min, 0.05) > DEPTH_LOG_RATIO_THRESHOLD
+}
+
+/** 生成与深度视图着色器严格对齐的色带刻度（从远到近，共 count 个） */
+export function depthDisplayTicks(range: { min: number; max: number }, count = 5): number[] {
+  const min = Math.max(0.05, range.min)
+  const max = Math.max(min + 0.05, range.max)
+  const isLog = depthDisplayIsLog({ min, max })
+  const out: number[] = []
+  for (let i = 0; i < count; i++) {
+    // 左端为远 (u = 0 -> max)，右端为近 (u = 1 -> min)
+    const u = count > 1 ? i / (count - 1) : 0
+    if (isLog) {
+      out.push(max * (min / max) ** u)
+    } else {
+      out.push(max - (max - min) * u)
+    }
+  }
+  return out
+}

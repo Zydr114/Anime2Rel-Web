@@ -19,7 +19,7 @@ import { currentBrushMasks } from '@/grade/maskBrush'
 import { gradeParams } from '@/grade/params'
 import { postParams } from '@/grade/post'
 import { computeBallPreview } from '@/lighting/preview'
-import { depthScaleFor, isMetricDepth } from '@/spatial/depthScale'
+import { depthDisplayIsLog, depthScaleFor, isMetricDepth, sceneRangeMeters } from '@/spatial/depthScale'
 import { getDepthResult, useDepth, type DebugView } from '@/state/depth'
 import { characterInfo, useFusion } from '@/state/fusion'
 import { getAnalysis, useLighting } from '@/state/lighting'
@@ -69,11 +69,15 @@ function syncAll(engine: Engine): void {
   const debugView: DebugView =
     ui.viewMode === 'depth' || ui.viewMode === 'normal' || ui.viewMode === 'sky' ? ui.viewMode : 'composite'
   const scale = depthScaleFor(bgDepth, doc.scene.scaleFactor)
+  const range = sceneRangeMeters(bgDepth, doc.scene.scaleFactor)
   engine.setDebug({
     view: debugView,
     overlay: 1,
     edgeAlign: true,
     depthScale: scale,
+    depthRange: range,
+    depthLog: depthDisplayIsLog(range),
+    colormap: ui.depthColormap,
     metricOverlay: debugView === 'depth' && isMetricDepth(bgDepth),
   })
 

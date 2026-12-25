@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { hasModelSource, MODEL_IDS, MODEL_SOURCES, modelPrecisions, type ModelId, type ModelSource } from '@/depth/models'
 import { clearModelCache, modelCacheSize, reloadDepth } from '@/depth/service'
+import { colormapCssGradient, DEPTH_COLORMAPS } from '@/spatial/depthColormap'
 import { useDepth, type DepthSettings } from '@/state/depth'
 import { useEngine } from '@/state/engine'
 import { useUI, type ColorMode, type ThemePreset } from '@/state/ui'
@@ -42,6 +43,8 @@ export function SettingsPanel() {
   const setThemePreset = useUI((s) => s.setThemePreset)
   const colorMode = useUI((s) => s.colorMode)
   const setColorMode = useUI((s) => s.setColorMode)
+  const depthColormap = useUI((s) => s.depthColormap)
+  const setDepthColormap = useUI((s) => s.setDepthColormap)
   const openTour = useUI((s) => s.openTour)
   const notify = useUI((s) => s.notify)
 
@@ -88,6 +91,20 @@ export function SettingsPanel() {
           options={THEME_OPTIONS}
           onChange={setThemePreset}
         />
+
+        <div className="space-y-1.5">
+          <SelectField
+            label="深度图配色"
+            value={depthColormap}
+            options={DEPTH_COLORMAPS.map((c) => ({ value: c.id, label: c.label }))}
+            onChange={setDepthColormap}
+          />
+          <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>
+            <span>远</span>
+            <div className="h-2 flex-1 rounded-full" style={{ background: colormapCssGradient(depthColormap) }} />
+            <span>近</span>
+          </div>
+        </div>
       </SectionCard>
 
       <SectionCard title="深度模型与推理引擎">

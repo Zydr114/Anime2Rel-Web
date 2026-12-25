@@ -1,6 +1,6 @@
 // 渲染各阶段使用的 TSL 材质。所有中间结果都是线性 sRGB；立绘使用预乘 alpha。
 import * as THREE from 'three/webgpu'
-import { abs, cos, dot, exp, float, fract, fwidth, length, log2, max, mix, saturate, screenCoordinate, screenUV, select, sin, smoothstep, sqrt, step, texture, uniform, vec2, vec3, vec4 } from 'three/tsl'
+import { abs, cos, dot, exp, float, fract, fwidth, length, log2, max, mix, normalize, saturate, screenCoordinate, screenUV, select, sin, smoothstep, sqrt, step, texture, uniform, vec2, vec3, vec4 } from 'three/tsl'
 import { belowWaterline, cocPx, isMode, MODE, occlusionStyles, reflectance, REFLECTION_BLUR, reflectionOffset, refraction, sampleLevel, waterDepth, waterEdge, waterWave, type DofUniforms } from './dof'
 import { srgbToLinear } from '@/algo/color'
 import { SURROUND } from './backdrop'
@@ -350,6 +350,12 @@ export function createDisplayPass(input: { placement: Placement; depth: DepthNod
     mask: uniform(0),
     /** 真实米制深度换算参数 (a, b, 1/far) 与是否启用真实深度等深线叠加 */
     depthScale: uniform(new THREE.Vector3(1, 0, 0)),
+    /** 深度视图自适应色带映射范围 (minZ, maxZ)（米） */
+    depthRange: uniform(new THREE.Vector2(0.5, 10)),
+    /** 1 使用对数距离映射（大景深），0 使用线性距离映射（室内/中近景） */
+    depthLog: uniform(0),
+    /** 背景法线纹理单个引导纹素的 UV 尺寸，用于墙角/折角检测 */
+    normalTexel: uniform(new THREE.Vector2(1 / 512, 1 / 512)),
     metricOverlay: uniform(0),
   }
   const rgb = sampleLevel(layers.graded, screenUV).rgb
@@ -376,11 +382,47 @@ export function createDisplayPass(input: { placement: Placement; depth: DepthNod
   }
 
   const bgDepthColor = (() => {
-    const base = cmap(depth.background.depth)
-    const contour = metricContour(depth.background.depth, depth.background.sky)
+    const d = depth.background.depth
+    const sky = depth.background.sky
+    const invZ = max(d.mul(u.depthScale.x).add(u.depthScale.y), max(u.depthScale.z, 1e-6))
+    const z = float(1).div(invZ)
+    const minZ = max(u.depthRange.x, 0.05)
+    const maxZ = max(u.depthRange.y, minZ.add(0.05))
+    // 按当前场景有效深度范围 [minZ, maxZ] 铺满色带，消除远处墙面被压缩到暗紫死区的问题
+    const tLin = saturate(maxZ.sub(z).div(max(maxZ.sub(minZ), 1e-4)))
+    const tLog = saturate(log2(maxZ.div(max(z, 0.05))).div(max(log2(maxZ.div(minZ)), 1e-4)))
+    const tRange = select(u.depthLog.greaterThan(0.5), tLog, tLin)
+    // 避开色带最左端极暗黑区，天空保持深暗
+    const tMetric = mix(tRange.mul(0.92).add(0.06), float(0.02), sky)
+    const base = cmap(select(u.metricOverlay.greaterThan(0.5), tMetric, d))
+
+    // 叠加轻微法线微浮雕与墙角折角检测，突出正交墙面朝向差与墙角/家具转折
+    const uv = placement.tile.uv
+    const bgNormTex = depth.textures.background.normal
+    const sampleN = (at: Vec2Node) => normalize(sampleLevel(bgNormTex, at).rgb.mul(2).sub(1))
+    const N = normalize(depth.background.normal.rgb.mul(2).sub(1))
+    const conf = depth.background.normal.a.mul(float(1).sub(sky))
+    // 虚拟三轴非对称斜射光，使左/正/右墙面及地面/天花板自然区分出明暗层次
+    const L = normalize(vec3(0.55, 0.72, 0.42))
+    const hemi = dot(N, L).mul(0.5).add(0.5)
+    const relief = mix(float(1), hemi.mul(0.56).add(0.72), conf.mul(0.78))
+    const shaded = base.mul(relief)
+
+    const stepX = vec2(u.normalTexel.x.mul(1.75), 0)
+    const stepY = vec2(0, u.normalTexel.y.mul(1.75))
+    const nL = sampleN(uv.sub(stepX))
+    const nR = sampleN(uv.add(stepX))
+    const nU = sampleN(uv.sub(stepY))
+    const nD = sampleN(uv.add(stepY))
+    const crease = max(float(1).sub(dot(nL, nR)), float(1).sub(dot(nU, nD)))
+    const edge = smoothstep(0.1, 0.55, crease).mul(conf)
+    const creaseTint = select(luma(shaded).greaterThan(0.08), shaded.mul(0.4), shaded.mul(1.8).add(vec3(0.03)))
+    const enhanced = mix(shaded, creaseTint, edge.mul(0.55))
+
+    const contour = metricContour(d, sky)
     // 明亮青白轮廓线在暗紫/深红处醒目，在亮黄近景处混入深灰保证对比度
-    const lineColor = select(luma(base).greaterThan(0.45), vec3(0.06, 0.08, 0.12), vec3(0.85, 0.96, 1.0))
-    return mix(base, lineColor, contour)
+    const lineColor = select(luma(enhanced).greaterThan(0.45), vec3(0.06, 0.08, 0.12), vec3(0.85, 0.96, 1.0))
+    return mix(enhanced, lineColor, contour)
   })()
 
   const debugColor = (dColor: Vec3Node, normal: Vec4Node, sky: Vec3Node) =>

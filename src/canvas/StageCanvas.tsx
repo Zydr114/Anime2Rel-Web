@@ -38,7 +38,9 @@ import {
   type View3dPreset,
 } from '@/scene3d/space'
 import { perspectiveScaleForDrag } from '@/spatial/character'
-import { depthScaleFor, sceneRangeMeters } from '@/spatial/depthScale'
+import { colormapCssGradient } from '@/spatial/depthColormap'
+import { extractDepthContourLabels } from '@/spatial/depthContours'
+import { depthDisplayIsLog, depthDisplayTicks, depthScaleFor, isMetricDepth, sceneRangeMeters } from '@/spatial/depthScale'
 import { getDepthResult, useDepth } from '@/state/depth'
 import { useEngine } from '@/state/engine'
 import { characterInfo, useFusion } from '@/state/fusion'
@@ -91,6 +93,7 @@ export function StageCanvas() {
   const engine = useEngine((s) => s.engine)
   const engineError = useEngine((s) => s.error)
   const viewMode = useUI((s) => s.viewMode)
+  const depthColormap = useUI((s) => s.depthColormap)
   const pane = useUI((s) => s.pane)
   const postTab = useUI((s) => s.postTab)
   const placeTool = useUI((s) => s.placeTool)
@@ -599,13 +602,27 @@ export function StageCanvas() {
     }
   }
 
-  const zTicks = [
-    range.max,
-    range.min + (range.max - range.min) * 0.75,
-    range.min + (range.max - range.min) * 0.5,
-    range.min + (range.max - range.min) * 0.25,
-    range.min,
-  ]
+  const zTicks = depthDisplayTicks(range, 5)
+  const depthIsLog = depthDisplayIsLog(range)
+
+  // 提取真实物理米制等深白线上的小数字标注点（内部按 bgDepth + scaleFactor 缓存，拖动/缩放画布零重算）
+  const contourLabels =
+    viewMode === 'depth' && bgDepth && isMetricDepth(bgDepth)
+      ? extractDepthContourLabels(bgDepth, doc.scene.scaleFactor)
+      : []
+
+  // 将等深线标注映射到当前屏幕坐标，并按屏幕像素间距去重防重叠
+  const screenContourLabels: Array<{ x: number; y: number; text: string; major: boolean; key: string }> = []
+  if (doc.background && contourLabels.length > 0) {
+    const minDist = 42
+    for (let i = 0; i < contourLabels.length; i++) {
+      const lb = contourLabels[i]
+      const pt = docToScreen(view, { x: lb.u * doc.background.width, y: lb.v * doc.background.height })
+      if (pt.x < 18 || pt.x > viewport.width - 18 || pt.y < 18 || pt.y > viewport.height - 18) continue
+      if (screenContourLabels.some((o) => Math.hypot(o.x - pt.x, o.y - pt.y) < minDist)) continue
+      screenContourLabels.push({ x: pt.x, y: pt.y, text: lb.text, major: lb.major, key: `${lb.meters}-${i}` })
+    }
+  }
 
   return (
     <div
@@ -767,20 +784,43 @@ export function StageCanvas() {
         />
       )}
 
+      {/* 深度模式：等深白线上的小数字距离标注 */}
+      {viewMode === 'depth' && screenContourLabels.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden z-10">
+          {screenContourLabels.map((lb) => (
+            <span
+              key={lb.key}
+              className="absolute mono select-none rounded-full px-1.5 py-[2px] text-[10px] leading-none font-semibold tracking-tight"
+              style={{
+                left: lb.x,
+                top: lb.y,
+                transform: 'translate(-50%, -50%)',
+                background: lb.major ? 'rgba(10, 14, 22, 0.76)' : 'rgba(10, 14, 22, 0.6)',
+                color: lb.major ? '#e0f7ff' : 'rgba(224, 247, 255, 0.85)',
+                border: lb.major ? '1px solid rgba(217, 245, 255, 0.55)' : '1px solid rgba(217, 245, 255, 0.3)',
+                boxShadow: '0 1px 4px rgba(0, 0, 0, 0.45)',
+              }}
+            >
+              {lb.text}
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* 深度模式色带 HUD */}
       {viewMode === 'depth' && doc.background && bgDepth && (
         <div className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 w-96 px-4 py-2.5 rounded-2xl md-glass shadow-xl">
           <div className="flex justify-between text-xs mb-1.5" style={{ color: 'var(--on-surface-variant)' }}>
             <span>远 · 等深线 1m / 2ⁿm</span>
             <span className="font-medium" style={{ color: 'var(--primary)' }}>
-              {bgDepth.depthType === 'metric' ? '真实物理米制' : '相对深度'}
+              {bgDepth.depthType === 'metric' ? `真实物理米制${depthIsLog ? ' · 对数' : ''}` : '相对深度'}
             </span>
             <span>近</span>
           </div>
           <div
             className="h-3 rounded-full"
             style={{
-              background: 'linear-gradient(90deg,#000004,#210c4a,#57106e,#8a226a,#bc3754,#e45a31,#f98e09,#fcffa4)',
+              background: colormapCssGradient(depthColormap),
             }}
           />
           <div className="flex justify-between text-xs mono mt-1.5">

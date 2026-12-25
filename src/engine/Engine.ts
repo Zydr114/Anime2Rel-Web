@@ -78,6 +78,7 @@ import { IDENTITY_WARP, isIdentityWarp, WARP_SEGMENTS, warpMesh, type Bounds, ty
 import type { RegionMask } from '@/focus/regions'
 import { decodeOriginal } from '@/io/decode'
 import type { BallPreview } from '@/lighting/preview'
+import { DEFAULT_DEPTH_COLORMAP, fillColormapData, type DepthColormapId } from '@/spatial/depthColormap'
 import { getAsset, type AssetRef } from '@/state/assets'
 import type { DebugView } from '@/state/depth'
 import type { DocState } from '@/state/store'
@@ -143,27 +144,11 @@ function dataTexture(data: Uint8Array | Uint16Array, width: number, height: numb
   return t
 }
 
-/** inferno 色带的 17 个采样点（sRGB），取自 matplotlib（CC0）。 */
-const INFERNO = [
-  0x000004, 0x0b0724, 0x210c4a, 0x3d0965, 0x57106e, 0x71196e, 0x8a226a, 0xa32c61, 0xbc3754, 0xd24644, 0xe45a31, 0xf1731d, 0xf98e09,
-  0xfcac11, 0xf9cb35, 0xf2ea69, 0xfcffa4,
-]
-
 /** 深度视图的色带：256×1，存 sRGB 编码值，着色器中解码。 */
-function makeColormap(): THREE.DataTexture {
+function makeColormap(id: DepthColormapId = DEFAULT_DEPTH_COLORMAP): THREE.DataTexture {
   const n = 256
   const data = new Uint8Array(n * 4)
-  for (let i = 0; i < n; i++) {
-    const t = (i / (n - 1)) * (INFERNO.length - 1)
-    const k = Math.min(INFERNO.length - 2, Math.floor(t))
-    const f = t - k
-    for (let c = 0; c < 3; c++) {
-      const a = (INFERNO[k] >> (16 - 8 * c)) & 0xff
-      const b = (INFERNO[k + 1] >> (16 - 8 * c)) & 0xff
-      data[i * 4 + c] = Math.round(a + (b - a) * f)
-    }
-    data[i * 4 + 3] = 255
-  }
+  fillColormapData(id, data)
   return dataTexture(data, n, 1, THREE.UnsignedByteType)
 }
 
@@ -249,6 +234,12 @@ export interface DebugSettings {
   edgeAlign: boolean
   /** 真实深度等深线叠加所需的深度缩放参数（仅在绝对/已校准深度下生效） */
   depthScale?: { a: number; b: number; far: number }
+  /** 深度视图自适应色带映射的有效距离范围（米） */
+  depthRange?: { min: number; max: number }
+  /** 深度视图是否使用对数距离映射（大景深自动启用，室内/近景为线性） */
+  depthLog?: boolean
+  /** 深度视图伪彩色带方案 */
+  colormap?: DepthColormapId
   metricOverlay?: boolean
 }
 
@@ -375,6 +366,7 @@ export class Engine {
   // 每个图层各用一套占位纹理：three.js 按纹理 uuid 合并 uniform，共用时替换其中一个图层会失效
   private readonly depthPlaceholder: Record<DepthLayer, DepthTextures> = { background: depthPlaceholder(), character: depthPlaceholder() }
   private readonly colormap = makeColormap()
+  private colormapId: DepthColormapId = DEFAULT_DEPTH_COLORMAP
   private readonly normalPlaceholder = dataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1, THREE.UnsignedByteType)
   /** 没有边缘带数据时不加轮廓光的边缘带：r = 1 在带外，g = b 表示没有线稿 */
   private readonly rimPlaceholder = dataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.UnsignedByteType)
@@ -727,6 +719,9 @@ export class Engine {
       nodes.aux.value = src.aux
       nodes.normal.value = src.normal
       u.hasBgDepth.value = textures ? 1 : 0
+      if (result) {
+        this.debugView.uniforms.normalTexel.value.set(1 / Math.max(result.guideSize.width, 1), 1 / Math.max(result.guideSize.height, 1))
+      }
       this.backgroundDirty = true
     } else {
       // 立绘深度随立绘一起变形，纹理在 applyWarp 中设置
@@ -771,7 +766,18 @@ export class Engine {
     if (settings.depthScale) {
       u.depthScale.value.set(settings.depthScale.a, settings.depthScale.b, 1 / Math.max(settings.depthScale.far, 1e-4))
     }
+    if (settings.depthRange) {
+      const minZ = Math.max(0.05, settings.depthRange.min)
+      const maxZ = Math.max(minZ + 0.05, settings.depthRange.max)
+      u.depthRange.value.set(minZ, maxZ)
+    }
+    u.depthLog.value = settings.depthLog ? 1 : 0
     u.metricOverlay.value = settings.metricOverlay ? 1 : 0
+    if (settings.colormap && settings.colormap !== this.colormapId) {
+      this.colormapId = settings.colormap
+      fillColormapData(settings.colormap, this.colormap.image.data as Uint8Array)
+      this.colormap.needsUpdate = true
+    }
     const edgeAlign = settings.edgeAlign ? 1 : 0
     if (this.depthNodes.uniforms.edgeAlign.value !== edgeAlign) this.backgroundDirty = true
     this.depthNodes.uniforms.edgeAlign.value = edgeAlign
