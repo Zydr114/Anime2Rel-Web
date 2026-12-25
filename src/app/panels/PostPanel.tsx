@@ -46,6 +46,8 @@ import { Segmented } from '@/ui/Segmented'
 import { SelectField } from '@/ui/SelectField'
 import { SliderField } from '@/ui/SliderField'
 import { SwitchRow } from '@/ui/SwitchRow'
+import { FlareSection } from './FlareSection'
+import { PresetSections } from './PresetSections'
 
 const SUB_TABS: readonly { value: PostSubTab; label: string }[] = [
   { value: 'lens', label: '后处理' },
@@ -53,9 +55,10 @@ const SUB_TABS: readonly { value: PostSubTab; label: string }[] = [
 ]
 
 const GRADE_SUB_TABS: readonly { value: GradeSubTab; label: string }[] = [
-  { value: 'style', label: '色轮与风格' },
+  { value: 'style', label: '色轮风格' },
   { value: 'basic', label: '基础' },
-  { value: 'curves', label: '曲线与 HSL' },
+  { value: 'curves', label: '曲线HSL' },
+  { value: 'presets', label: '预设' },
 ]
 
 const GRADE_LEVEL_OPTIONS: readonly { value: GradeLevel; label: string }[] = [
@@ -859,6 +862,8 @@ function LensPostTab() {
           />
         </div>
       </SectionCard>
+
+      <FlareSection />
     </div>
   )
 }
@@ -874,6 +879,7 @@ function GradeTab() {
       {gradeTab === 'style' && <StyleGradeSubTab />}
       {gradeTab === 'basic' && <BasicGradeSubTab level={level} setLevel={setLevel} />}
       {gradeTab === 'curves' && <CurvesHslSubTab level={level} setLevel={setLevel} />}
+      {gradeTab === 'presets' && <PresetSections />}
     </div>
   )
 }

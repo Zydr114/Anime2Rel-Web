@@ -4,7 +4,7 @@ import { DEFAULT_DEPTH_COLORMAP, isDepthColormapId, type DepthColormapId } from 
 
 export type WorkbenchPane = 'scene' | 'place' | 'fusion' | 'post' | 'settings'
 export type PostSubTab = 'lens' | 'grade'
-export type GradeSubTab = 'basic' | 'style' | 'curves'
+export type GradeSubTab = 'basic' | 'style' | 'curves' | 'presets'
 export type PlaceTool = 'transform' | 'ground' | 'perspective' | 'mesh'
 export type ViewportMode = 'composite' | 'depth' | 'normal' | 'sky' | 'focus' | 'view3d'
 export type ThemePreset = 'champagne-film' | 'studio-neutral' | 'photo-dynamic' | 'sky-teal'

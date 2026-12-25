@@ -21,7 +21,9 @@ import {
   type SplitToning,
   type WheelKey,
 } from '@/grade/model'
+import { MAX_FLARE_ELEMENTS, newFlareElement, newFlareId, type FlareElement, type FlareElementType } from '@/grade/flare'
 import { DEFAULT_POST, type PostDoc, type PostSection } from '@/grade/post'
+import { presetPost, type Preset } from '@/grade/preset'
 import { DEFAULT_LIGHTING, MAX_LIGHTS, type Light, type LightingDoc } from '@/lighting/model'
 import { DEFAULT_SCENE, type SceneSpatialDoc } from '@/spatial/camera'
 import type { AssetRef } from './assets'
@@ -146,6 +148,13 @@ interface AppStore {
   moveBlendLayer: (id: string, dir: -1 | 1) => void
   patchPost: (patch: Partial<PostDoc>, record?: boolean) => void
   patchPostSection: <K extends PostSection>(section: K, patch: Partial<PostDoc[K]>, record?: boolean) => void
+  applyPreset: (preset: Pick<Preset, 'grade' | 'post'>) => void
+  setFlareElements: (elements: FlareElement[]) => void
+  addFlareElement: (type: FlareElementType) => string | null
+  duplicateFlareElement: (id: string) => string | null
+  updateFlareElement: (id: string, patch: Partial<Omit<FlareElement, 'id'>>, record?: boolean) => void
+  moveFlareElement: (id: string, dir: -1 | 1) => void
+  removeFlareElement: (id: string) => void
   resetDocument: () => void
 }
 
@@ -478,6 +487,128 @@ export const useApp = create<AppStore>((set, get) => ({
         s,
         { ...s.doc, post: { ...s.doc.post, [section]: { ...s.doc.post[section], ...patch } } },
         record,
+      ),
+    ),
+
+  applyPreset: (preset) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          grade: preset.grade,
+          post: presetPost(preset.post, s.doc.post),
+        },
+        true,
+      ),
+    ),
+
+  setFlareElements: (elements) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          post: {
+            ...s.doc.post,
+            flare: {
+              ...s.doc.post.flare,
+              enabled: true,
+              elements: elements.slice(0, MAX_FLARE_ELEMENTS).map((e) => ({ ...e, id: newFlareId() })),
+            },
+          },
+        },
+        true,
+      ),
+    ),
+
+  addFlareElement: (type) => {
+    const current = get().doc.post.flare.elements
+    if (current.length >= MAX_FLARE_ELEMENTS) return null
+    const el = newFlareElement({ type })
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          post: {
+            ...s.doc.post,
+            flare: { ...s.doc.post.flare, enabled: true, elements: [...s.doc.post.flare.elements, el] },
+          },
+        },
+        true,
+      ),
+    )
+    return el.id
+  },
+
+  duplicateFlareElement: (id) => {
+    const current = get().doc.post.flare.elements
+    if (current.length >= MAX_FLARE_ELEMENTS) return null
+    const idx = current.findIndex((e) => e.id === id)
+    if (idx < 0) return null
+    const copy: FlareElement = { ...current[idx], id: newFlareId() }
+    const next = [...current.slice(0, idx + 1), copy, ...current.slice(idx + 1)]
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          post: { ...s.doc.post, flare: { ...s.doc.post.flare, elements: next } },
+        },
+        true,
+      ),
+    )
+    return copy.id
+  },
+
+  updateFlareElement: (id, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          post: {
+            ...s.doc.post,
+            flare: {
+              ...s.doc.post.flare,
+              elements: s.doc.post.flare.elements.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+            },
+          },
+        },
+        record,
+      ),
+    ),
+
+  moveFlareElement: (id, dir) =>
+    set((s) => {
+      const elements = [...s.doc.post.flare.elements]
+      const i = elements.findIndex((e) => e.id === id)
+      const j = i + dir
+      if (i < 0 || j < 0 || j >= elements.length) return {}
+      ;[elements[i], elements[j]] = [elements[j], elements[i]]
+      return commitDoc(
+        s,
+        { ...s.doc, post: { ...s.doc.post, flare: { ...s.doc.post.flare, elements } } },
+        true,
+      )
+    }),
+
+  removeFlareElement: (id) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          post: {
+            ...s.doc.post,
+            flare: {
+              ...s.doc.post.flare,
+              elements: s.doc.post.flare.elements.filter((e) => e.id !== id),
+            },
+          },
+        },
+        true,
       ),
     ),
 

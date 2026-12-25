@@ -1,9 +1,10 @@
 /** 「融合」面板：自动光源分析、太阳/点光源精调、立绘与背景同步重光照、法线混合、色彩匹配、阴影接地与边缘质感。 */
-import { useRef } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import { fromAngles, inverseDepth, sceneDepth, toAngles } from '@/algo/camera'
 import { hexToLinear, linearToHex } from '@/algo/color'
 import { clamp } from '@/algo/geometry'
 import { kelvinToRgb, nearestKelvin } from '@/algo/kelvin'
+import type { Vec3 } from '@/algo/sh'
 import type { Estimator } from '@/analysis/protocol'
 import { reanalyze } from '@/analysis/service'
 import { lightName } from '@/app/lightName'
@@ -12,6 +13,7 @@ import type { BackgroundRelightMode, RelightStyle, ShadowMode } from '@/fusion/m
 import { characterBox, characterDepth } from '@/fusion/placement'
 import { cutOff, surfaceState } from '@/fusion/shadow'
 import { lampPosition, MAX_LIGHT_DEPTH, newDirectionalLight, newPointLight, pointLightRadius } from '@/lighting/model'
+import { computeBallPreview } from '@/lighting/preview'
 import { sampleDepth } from '@/lighting/sampling'
 import { fromGround, toGround } from '@/spatial/camera'
 import { depthScaleFor, sceneRangeMeters } from '@/spatial/depthScale'
@@ -74,7 +76,7 @@ export function FusionPanel() {
   const showNormals = useUI((s) => s.showNormals)
   const setShowNormals = useUI((s) => s.setShowNormals)
   const bgNoise = useFusion((s) => s.background?.info.noise)
-  useDepth((s) => s.resultsVersion)
+  const depthVersion = useDepth((s) => s.resultsVersion)
   const azimuthRef = useRef(0)
 
   const bgDepth = getDepthResult(doc.background?.id)
@@ -88,6 +90,17 @@ export function FusionPanel() {
   const activePointMeters =
     activeLight?.type === 'point' ? sceneDepth(activeLight.position.depth, depthScale) : 1.5
   const info = characterInfo(doc)
+  const ballPreview = useMemo(
+    () => computeBallPreview(doc, analysis?.state === 'done' ? analysis.result : undefined, bgDepth, info?.bbox),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [doc, analysis, bgDepth, info?.bbox, depthVersion],
+  )
+  const handleSphereDirection = useCallback((id: string, direction: Vec3, phase: 'start' | 'move' | 'end') => {
+    const s = useApp.getState()
+    if (phase === 'start') s.beginGesture()
+    else if (phase === 'move') s.updateLight(id, { direction }, false)
+    else s.endGesture()
+  }, [])
   const fallbackRadiusMeters = doc.character
     ? sceneDepth(characterDepth(doc, bgDepth, info?.bbox), depthScale)
     : Math.sqrt(sceneRange.min * sceneRange.max)
@@ -172,39 +185,46 @@ export function FusionPanel() {
           </Button>
         </div>
 
+        {/* 原版 184px 实时灰球着色方向球（按地面摆正，同屏显示并拖动全部方向光，菱形标记点光源方向） */}
+        <div className="space-y-1.5 pt-1">
+          <div className="flex items-center justify-between text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+            <span>光照方向球（灰球实时预览）</span>
+            <span>实心顺光 · 空心背光</span>
+          </div>
+          <DirectionSphere
+            scene={doc.scene}
+            lights={lights}
+            preview={ballPreview}
+            selected={activeLight?.id ?? null}
+            onSelect={select}
+            onDirection={handleSphereDirection}
+          />
+        </div>
+
         {activeLight && (
           <div className="pt-2 border-t space-y-3" style={{ borderColor: 'var(--outline-variant)' }}>
-            <div className="flex items-center gap-3.5">
-              {activeLight.type === 'directional' && (
-                <DirectionSphere
-                  direction={activeLight.direction}
-                  colorHex={activeColorHex}
-                  onChange={(direction) => updateLight(activeLight.id, { direction }, false)}
-                />
-              )}
-              <div className="flex-1 space-y-2.5 min-w-0">
-                <SwitchRow
-                  label={activeLight.type === 'directional' ? '启用方向光' : '启用点光源'}
-                  checked={activeLight.enabled}
-                  onChange={(enabled) => updateLight(activeLight.id, { enabled })}
-                />
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-[13px] flex items-center gap-2 cursor-pointer" style={{ color: 'var(--on-surface-variant)' }}>
-                    <span>光色</span>
-                    <input
-                      type="color"
-                      value={activeColorHex}
-                      className="w-7 h-7 rounded border-0 bg-transparent cursor-pointer"
-                      onChange={(e) => {
-                        const linear = hexToLinear(e.target.value)
-                        if (linear) updateLight(activeLight.id, { color: linear, kelvin: null })
-                      }}
-                    />
-                  </label>
-                  <Button variant="text" size="sm" onPress={() => removeLight(activeLight.id)}>
-                    删除
-                  </Button>
-                </div>
+            <div className="space-y-2.5">
+              <SwitchRow
+                label={activeLight.type === 'directional' ? '启用方向光' : '启用点光源'}
+                checked={activeLight.enabled}
+                onChange={(enabled) => updateLight(activeLight.id, { enabled })}
+              />
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[13px] flex items-center gap-2 cursor-pointer" style={{ color: 'var(--on-surface-variant)' }}>
+                  <span>光色</span>
+                  <input
+                    type="color"
+                    value={activeColorHex}
+                    className="w-7 h-7 rounded border-0 bg-transparent cursor-pointer"
+                    onChange={(e) => {
+                      const linear = hexToLinear(e.target.value)
+                      if (linear) updateLight(activeLight.id, { color: linear, kelvin: null })
+                    }}
+                  />
+                </label>
+                <Button variant="text" size="sm" onPress={() => removeLight(activeLight.id)}>
+                  删除
+                </Button>
               </div>
             </div>
 

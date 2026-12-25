@@ -534,10 +534,13 @@ export function conformProject(
       bloom: { ...d.post.bloom, ...(isObj(po.bloom) ? po.bloom : {}) },
       diffusion: { ...d.post.diffusion, ...(isObj(po.diffusion) ? po.diffusion : {}) },
       softFocus: { ...d.post.softFocus, ...(isObj(po.softFocus) ? po.softFocus : {}) },
+      soften: { ...d.post.soften, ...(isObj(po.soften) ? po.soften : {}) },
       halation: { ...d.post.halation, ...(isObj(po.halation) ? po.halation : {}) },
       rays: { ...d.post.rays, ...(isObj(po.rays) ? po.rays : {}) },
       lens: { ...d.post.lens, ...(isObj(po.lens) ? po.lens : {}) },
       grain: { ...d.post.grain, ...(isObj(po.grain) ? po.grain : {}) },
+      halftone: { ...d.post.halftone, ...(isObj(po.halftone) ? po.halftone : {}) },
+      flare: { ...d.post.flare, ...(isObj(po.flare) ? po.flare : {}) },
     },
   }
 }
