@@ -21,6 +21,7 @@ import { postParams } from '@/grade/post'
 import { computeBallPreview } from '@/lighting/preview'
 import { depthDisplayIsLog, depthScaleFor, isMetricDepth, sceneRangeMeters } from '@/spatial/depthScale'
 import { getDepthResult, useDepth, type DebugView } from '@/state/depth'
+import { currentDepthEdit } from '@/state/depthEdit'
 import { characterInfo, useFusion } from '@/state/fusion'
 import { getAnalysis, useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
@@ -39,6 +40,7 @@ function syncAll(engine: Engine): void {
   engine.setDocument(doc)
   engine.setDepth('background', bgDepth)
   engine.setDepth('character', chDepth)
+  engine.setDepthEdit(currentDepthEdit(doc))
   engine.setCharacterNormals(currentNormals(doc))
   engine.setCharacterMatte(currentMatte(doc))
   engine.setFusion(currentFusionParams(doc))
@@ -89,7 +91,7 @@ function syncAll(engine: Engine): void {
     showNormals: ui.pane === 'fusion' && ui.showNormals && ui.viewMode === 'composite',
     showMask: ui.pane === 'place' && ui.showOcclusionMask && ui.viewMode === 'composite',
     original: false,
-    relief: false,
+    relief: ui.pane === 'place' && ui.placeTool === 'depth' && ui.viewMode === 'composite',
     distortion: ui.pane === 'post' && ui.viewMode === 'composite',
     maskOverlay: -1,
     hideCharacter: ui.pane === 'scene',

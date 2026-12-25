@@ -4,7 +4,17 @@
 import { create } from 'zustand'
 import { defaultLayerTransform, type LayerTransform } from '@/algo/geometry'
 import { DEFAULT_ATMOSPHERE, type AtmosphereDoc } from '@/atmosphere/model'
-import { DEFAULT_FOCUS, type FocusDoc } from '@/focus/model'
+import {
+  DEFAULT_FOCUS,
+  DEFAULT_STYLE,
+  MAX_REGIONS,
+  newRegionId,
+  type BrushStroke,
+  type FocusDoc,
+  type OcclusionRegion,
+  type OcclusionStyle,
+} from '@/focus/model'
+import { EMPTY_DEPTH_EDIT, type DepthEditDoc, type DepthStroke } from '@/fusion/depthEdit'
 import { DEFAULT_FUSION, type FusionDoc, type FusionSection } from '@/fusion/model'
 import { IDENTITY_WARP, type CharWarp } from '@/fusion/warp'
 import type { LocalMask } from '@/grade/mask'
@@ -36,6 +46,7 @@ export interface DocState {
   scene: SceneSpatialDoc
   charTransform: LayerTransform
   charWarp: CharWarp
+  charDepthEdit: DepthEditDoc
   lighting: LightingDoc
   fusion: FusionDoc
   focus: FocusDoc
@@ -53,6 +64,7 @@ export function createInitialDoc(): DocState {
     scene: { ...DEFAULT_SCENE },
     charTransform: { x: 0, y: 0, scale: 1, rotation: 0, flipX: false },
     charWarp: IDENTITY_WARP,
+    charDepthEdit: EMPTY_DEPTH_EDIT,
     lighting: { ...DEFAULT_LIGHTING, lights: [] },
     fusion: {
       colorMatch: { ...DEFAULT_FUSION.colorMatch },
@@ -126,6 +138,7 @@ interface AppStore {
   patchScene: (patch: Partial<SceneSpatialDoc>, record?: boolean) => void
   setCharTransform: (patch: Partial<LayerTransform>, record?: boolean) => void
   setCharWarp: (warp: CharWarp, record?: boolean) => void
+  setDepthStrokes: (strokes: DepthStroke[], record?: boolean) => void
   replaceLights: (lights: Light[], analyzedFor: string | null, record?: boolean) => void
   addLight: (light: Light) => void
   updateLight: (id: string, patch: Partial<Light>, record?: boolean) => void
@@ -137,6 +150,11 @@ interface AppStore {
   patchFocus: (patch: Partial<FocusDoc>, record?: boolean) => void
   patchDof: (patch: Partial<FocusDoc['dof']>, record?: boolean) => void
   patchOcclusion: (patch: Partial<FocusDoc['occlusion']>, record?: boolean) => void
+  addRegion: () => string | null
+  updateRegion: (id: string, patch: Partial<OcclusionStyle>, record?: boolean) => void
+  removeRegion: (id: string) => void
+  addRegionStroke: (id: string, stroke: BrushStroke) => void
+  clearRegionStrokes: (id: string) => void
   patchAtmosphere: (section: 'fog' | 'dust', patch: Partial<AtmosphereDoc['fog']> | Partial<AtmosphereDoc['dust']>, record?: boolean) => void
   patchGradeLevel: (level: GradeLevel, patch: Partial<BasicAdjust>, record?: boolean) => void
   patchGradeCreative: (patch: Partial<CreativeGrade>, record?: boolean) => void
@@ -243,6 +261,7 @@ export const useApp = create<AppStore>((set, get) => ({
         character: ref,
         charTransform,
         charWarp: IDENTITY_WARP,
+        charDepthEdit: EMPTY_DEPTH_EDIT,
         fusion: { ...s.doc.fusion, depthMeters: null, ground: null },
         focus: { ...s.doc.focus, target: null },
       }
@@ -256,6 +275,11 @@ export const useApp = create<AppStore>((set, get) => ({
     set((s) => commitDoc(s, { ...s.doc, charTransform: { ...s.doc.charTransform, ...patch } }, record)),
 
   setCharWarp: (charWarp, record = true) => set((s) => commitDoc(s, { ...s.doc, charWarp }, record)),
+
+  setDepthStrokes: (strokes, record = true) =>
+    set((s) =>
+      s.doc.character ? commitDoc(s, { ...s.doc, charDepthEdit: { strokes } }, record) : {},
+    ),
 
   replaceLights: (lights, analyzedFor, record = false) =>
     set((s) =>
@@ -346,6 +370,105 @@ export const useApp = create<AppStore>((set, get) => ({
         s,
         { ...s.doc, focus: { ...s.doc.focus, occlusion: { ...s.doc.focus.occlusion, ...patch } } },
         record,
+      ),
+    ),
+
+  addRegion: () => {
+    const regions = get().doc.focus.occlusion.regions
+    if (regions.length >= MAX_REGIONS) return null
+    const id = newRegionId()
+    const region: OcclusionRegion = { id, ...DEFAULT_STYLE, strokes: [] }
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          focus: {
+            ...s.doc.focus,
+            occlusion: {
+              ...s.doc.focus.occlusion,
+              enabled: true,
+              regions: [...s.doc.focus.occlusion.regions, region],
+            },
+          },
+        },
+        true,
+      ),
+    )
+    return id
+  },
+
+  updateRegion: (id, patch, record = true) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          focus: {
+            ...s.doc.focus,
+            occlusion: {
+              ...s.doc.focus.occlusion,
+              regions: s.doc.focus.occlusion.regions.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+            },
+          },
+        },
+        record,
+      ),
+    ),
+
+  removeRegion: (id) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          focus: {
+            ...s.doc.focus,
+            occlusion: {
+              ...s.doc.focus.occlusion,
+              regions: s.doc.focus.occlusion.regions.filter((r) => r.id !== id),
+            },
+          },
+        },
+        true,
+      ),
+    ),
+
+  addRegionStroke: (id, stroke) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          focus: {
+            ...s.doc.focus,
+            occlusion: {
+              ...s.doc.focus.occlusion,
+              regions: s.doc.focus.occlusion.regions.map((r) =>
+                r.id === id ? { ...r, strokes: [...r.strokes, stroke] } : r,
+              ),
+            },
+          },
+        },
+        true,
+      ),
+    ),
+
+  clearRegionStrokes: (id) =>
+    set((s) =>
+      commitDoc(
+        s,
+        {
+          ...s.doc,
+          focus: {
+            ...s.doc.focus,
+            occlusion: {
+              ...s.doc.focus.occlusion,
+              regions: s.doc.focus.occlusion.regions.map((r) => (r.id === id ? { ...r, strokes: [] } : r)),
+            },
+          },
+        },
+        true,
       ),
     ),
 

@@ -42,11 +42,13 @@ import {
   type Projection,
   type View3dPreset,
 } from '@/scene3d/space'
+import { cameraFocal, worldToCamera } from '@/spatial/camera'
 import { perspectiveScaleForDrag } from '@/spatial/character'
 import { colormapCssGradient } from '@/spatial/depthColormap'
 import { extractDepthContourLabels } from '@/spatial/depthContours'
 import { depthDisplayIsLog, depthDisplayTicks, depthScaleFor, isMetricDepth, sceneRangeMeters } from '@/spatial/depthScale'
 import { getDepthResult, useDepth } from '@/state/depth'
+import { beginDepthStroke, currentDepthEdit, endDepthStroke, extendDepthStroke, strokeRadius, useDepthBrush } from '@/state/depthEdit'
 import { useEngine } from '@/state/engine'
 import { characterInfo, useFusion } from '@/state/fusion'
 import { getAnalysis, useLighting } from '@/state/lighting'
@@ -54,7 +56,9 @@ import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
 import { Button } from '@/ui/Button'
 import { CalibrationOverlay } from './CalibrationOverlay'
+import { DepthBrush } from './DepthBrush'
 import { LightOverlay } from './LightOverlay'
+import { RegionBrush } from './RegionBrush'
 import { View3DOverlay } from './View3DOverlay'
 import { WarpOverlay } from './WarpOverlay'
 
@@ -75,6 +79,7 @@ type DragState =
   | { kind: 'orbit'; startX: number; startY: number; yaw: number; pitch: number }
   | { kind: 'orbitPan'; startX: number; startY: number; target: [number, number, number] }
   | { kind: 'char3d'; planeY: number; heightMeters: number; offsetWorld: [number, number, number] }
+  | { kind: 'paint3d'; last: Point }
 
 export function StageCanvas() {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -95,6 +100,8 @@ export function StageCanvas() {
   const [showPip, setShowPip] = useState(true)
   const [orbit, setOrbit] = useState<OrbitCamera | null>(null)
   const [hoverChar3d, setHoverChar3d] = useState(false)
+  const [cursor3d, setCursor3d] = useState<Point | null>(null)
+  const [spaceHeld, setSpaceHeld] = useState(false)
 
   const doc = useApp((s) => s.doc)
   const engine = useEngine((s) => s.engine)
@@ -109,6 +116,7 @@ export function StageCanvas() {
   const selectedLightId = useLighting((s) => s.selectedId)
   const lightTool = useLighting((s) => s.tool)
   const showBall = useLighting((s) => s.showBall)
+  const depthBrushSize = useDepthBrush((s) => s.size)
   const depthVersion = useDepth((s) => s.resultsVersion)
   useFusion((s) => s.character)
   useFusion((s) => s.warped)
@@ -285,6 +293,7 @@ export function StageCanvas() {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return
       if (e.code === 'Space') {
         spaceRef.current = true
+        setSpaceHeld(true)
         return
       }
       if (useUI.getState().viewMode === 'view3d' && orbitRef.current) {
@@ -305,7 +314,10 @@ export function StageCanvas() {
       }
     }
     const onUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') spaceRef.current = false
+      if (e.code === 'Space') {
+        spaceRef.current = false
+        setSpaceHeld(false)
+      }
     }
     window.addEventListener('keydown', onDown)
     window.addEventListener('keyup', onUp)
@@ -404,16 +416,32 @@ export function StageCanvas() {
     const sy = e.clientY - r.top
     e.currentTarget.setPointerCapture(e.pointerId)
 
-    // 3D 视口：摆放页直接点中立绘本体沿地面拖动、融合页点击表面放灯/吸管取色、其余轨道/平移
+    // 3D 视口：摆放页直接点中立绘本体沿地面拖动或 3D 浮雕深度绘制、融合页点击表面放灯/吸管取色、其余轨道/平移
     if (viewMode === 'view3d') {
       if (scene3dState && e.button === 0 && !e.shiftKey && !spaceRef.current) {
         const ray = screenRay(scene3dState.projection, { x: sx, y: sy })
         const chDepth = getDepthResult(doc.character?.id)
-        const model = surfaceModel(doc, scene3dState.layout.scale, scene3dState.layout.gridY, bgDepth, chDepth, characterInfo(doc))
+        const edit = currentDepthEdit(doc)
+        const model = surfaceModel(doc, scene3dState.layout.scale, scene3dState.layout.gridY, bgDepth, chDepth, characterInfo(doc), edit)
         const hit = model ? pickSurface(model, ray, 0.02 * scene3dState.layout.reference, 80 * scene3dState.layout.reference) : null
 
-        // 摆放页：点击立绘本体直接沿接地水平面拖动
+        // 摆放页：深度画笔工具在 3D 立绘浮雕表面直接涂抹，否则点击立绘本体沿接地水平面拖动
         if (pane === 'place' && hit?.on === 'character' && scene3dState.layout.character) {
+          if (placeTool === 'depth' && hit.doc) {
+            const p = scene3dState.projection
+            const vx = hit.point[0] - p.position[0]
+            const vy = hit.point[1] - p.position[1]
+            const vz = hit.point[2] - p.position[2]
+            const along = -(vx * p.back[0] + vy * p.back[1] + vz * p.back[2])
+            const zCam = Math.max(0.05, -worldToCamera(doc.scene, hit.point)[2])
+            const rDoc = (((depthBrushSize / 2) * along) / Math.max(p.focal, 1)) * (cameraFocal(doc.scene, doc.background) / zCam)
+            if (!beginDepthStroke(characterUV(doc, hit.doc).point, strokeRadius(doc, hit.doc, rDoc))) {
+              useUI.getState().notify('立绘深度尚未计算完成，请稍候再试', 'warn')
+              return
+            }
+            dragRef.current = { kind: 'paint3d', last: { x: sx, y: sy } }
+            return
+          }
           const planeY = scene3dState.layout.character.groundWorld[1]
           const groundHit = planeHit(ray, [0, planeY, 0], [0, 1, 0])
           if (groundHit) {
@@ -539,7 +567,7 @@ export function StageCanvas() {
       return
     }
 
-    if (activePlaceTool === 'perspective' || activePlaceTool === 'mesh') {
+    if (activePlaceTool === 'perspective' || activePlaceTool === 'mesh' || activePlaceTool === 'depth' || activePlaceTool === 'region') {
       dragRef.current = { kind: 'pan', startX: sx, startY: sy, panX: viewRef.current.panX, panY: viewRef.current.panY }
       return
     }
@@ -611,18 +639,36 @@ export function StageCanvas() {
     }
 
     const drag = dragRef.current
-    if (!drag && viewMode === 'view3d' && pane === 'place' && scene3dState && doc.character) {
-      const ray = screenRay(scene3dState.projection, { x: sx, y: sy })
-      const chDepth = getDepthResult(doc.character.id)
-      const model = surfaceModel(doc, scene3dState.layout.scale, scene3dState.layout.gridY, bgDepth, chDepth, characterInfo(doc))
-      const hit = model ? pickSurface(model, ray, 0.02 * scene3dState.layout.reference, 80 * scene3dState.layout.reference) : null
-      const over = hit?.on === 'character'
-      if (over !== hoverChar3d) setHoverChar3d(over)
-      return
+    if (viewMode === 'view3d' && pane === 'place' && scene3dState && doc.character) {
+      setCursor3d({ x: sx, y: sy })
+      if (!drag) {
+        const ray = screenRay(scene3dState.projection, { x: sx, y: sy })
+        const chDepth = getDepthResult(doc.character.id)
+        const model = surfaceModel(doc, scene3dState.layout.scale, scene3dState.layout.gridY, bgDepth, chDepth, characterInfo(doc), currentDepthEdit(doc))
+        const hit = model ? pickSurface(model, ray, 0.02 * scene3dState.layout.reference, 80 * scene3dState.layout.reference) : null
+        const over = hit?.on === 'character'
+        if (over !== hoverChar3d) setHoverChar3d(over)
+        return
+      }
     } else if (hoverChar3d && (viewMode !== 'view3d' || pane !== 'place')) {
       setHoverChar3d(false)
+      setCursor3d(null)
     }
     if (!drag || !doc.background) return
+
+    if (drag.kind === 'paint3d' && scene3dState) {
+      if (Math.hypot(sx - drag.last.x, sy - drag.last.y) < depthBrushSize / 8) return
+      drag.last = { x: sx, y: sy }
+      const stDoc = useApp.getState().doc
+      const ray = screenRay(scene3dState.projection, { x: sx, y: sy })
+      const chDepth = getDepthResult(stDoc.character?.id)
+      const model = surfaceModel(stDoc, scene3dState.layout.scale, scene3dState.layout.gridY, bgDepth, chDepth, characterInfo(stDoc), currentDepthEdit(stDoc))
+      const hit = model ? pickSurface(model, ray, 0.02 * scene3dState.layout.reference, 80 * scene3dState.layout.reference) : null
+      if (hit?.on === 'character' && hit.doc) {
+        extendDepthStroke(characterUV(stDoc, hit.doc).point)
+      }
+      return
+    }
 
     if (drag.kind === 'char3d' && scene3dState) {
       const hit = planeHit(screenRay(scene3dState.projection, { x: sx, y: sy }), [0, drag.planeY, 0], [0, 1, 0])
@@ -715,7 +761,9 @@ export function StageCanvas() {
     if (!dragRef.current) return
     const k = dragRef.current.kind
     dragRef.current = null
-    if (k === 'char' || k === 'scale' || k === 'rotate' || k === 'ground' || k === 'char3d') {
+    if (k === 'paint3d') {
+      endDepthStroke()
+    } else if (k === 'char' || k === 'scale' || k === 'rotate' || k === 'ground' || k === 'char3d') {
       useApp.getState().endGesture()
     }
   }
@@ -764,7 +812,9 @@ export function StageCanvas() {
                 : pane === 'fusion' && lightTool === 'pick'
                   ? 'crosshair'
                   : hoverChar3d
-                    ? 'move'
+                    ? placeTool === 'depth'
+                      ? 'none'
+                      : 'move'
                     : 'grab'
               : viewMode === 'depth' || viewMode === 'normal'
                 ? 'crosshair'
@@ -778,6 +828,8 @@ export function StageCanvas() {
       onPointerLeave={() => {
         endDrag()
         setProbe(null)
+        setCursor3d(null)
+        setHoverChar3d(false)
       }}
       onDoubleClick={handleDoubleClick}
       onContextMenu={(e) => {
@@ -842,8 +894,24 @@ export function StageCanvas() {
         <WarpOverlay mode={activePlaceTool} view={view} />
       )}
 
+      {/* 立绘 2D 深度画笔 & 自定义遮挡区域画笔 */}
+      {viewMode === 'composite' && activePlaceTool === 'depth' && <DepthBrush view={view} passThrough={spaceHeld} />}
+      {viewMode === 'composite' && activePlaceTool === 'region' && <RegionBrush view={view} passThrough={spaceHeld} />}
+
+      {/* 3D 视图中深度画笔悬停在立绘浮雕上时的画笔圆环光标 */}
+      {viewMode === 'view3d' && pane === 'place' && placeTool === 'depth' && hoverChar3d && cursor3d && (
+        <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible z-20">
+          <circle cx={cursor3d.x} cy={cursor3d.y} r={depthBrushSize / 2} fill="none" stroke="rgba(0,0,0,0.6)" strokeWidth={3} />
+          <circle cx={cursor3d.x} cy={cursor3d.y} r={depthBrushSize / 2} fill="none" stroke="white" strokeWidth={1.5} />
+        </svg>
+      )}
+
       {/* 立绘 2D 变换控件（变换选框 / 旋转缩放 / 接地点） */}
-      {charOverlay && activePlaceTool !== 'perspective' && activePlaceTool !== 'mesh' && (
+      {charOverlay &&
+        activePlaceTool !== 'perspective' &&
+        activePlaceTool !== 'mesh' &&
+        activePlaceTool !== 'depth' &&
+        activePlaceTool !== 'region' && (
         <svg className="pointer-events-none absolute inset-0 w-full h-full overflow-visible">
           <rect
             x={charOverlay.minX}

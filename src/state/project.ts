@@ -20,6 +20,7 @@ import {
   type GradeDoc,
   type GradeLevel,
 } from '@/grade/model'
+import { DEPTH_BRUSH_MODES, EMPTY_DEPTH_EDIT, type DepthEditDoc, type DepthStroke } from '@/fusion/depthEdit'
 import { BACKGROUND_RELIGHT_MODES, RELIGHT_STYLES, SHADOW_MODES } from '@/fusion/model'
 import { conformWarp } from '@/fusion/warp'
 import type { FocusTarget } from '@/focus/model'
@@ -340,6 +341,23 @@ function conformFocusTarget(raw: unknown): FocusTarget | null {
   return null
 }
 
+function conformDepthEdit(raw: unknown): DepthEditDoc {
+  if (!isObj(raw) || !Array.isArray(raw.strokes)) return EMPTY_DEPTH_EDIT
+  const strokes: DepthStroke[] = []
+  for (const s of raw.strokes.slice(0, 2000)) {
+    if (!isObj(s) || !Array.isArray(s.points) || s.points.length < 2 || s.points.length % 2 !== 0) continue
+    if (!s.points.every((p): p is number => typeof p === 'number' && Number.isFinite(p))) continue
+    strokes.push({
+      mode: oneOf(s.mode, DEPTH_BRUSH_MODES, 'pull'),
+      radius: num(s.radius, 0.05, 1e-3, 0.5),
+      strength: num(s.strength, 0.5, 0.01, 1),
+      hardness: num(s.hardness, 0.3, 0, 1),
+      points: s.points,
+    })
+  }
+  return strokes.length ? { strokes } : EMPTY_DEPTH_EDIT
+}
+
 function conformLights(raw: unknown): Light[] {
   if (!Array.isArray(raw)) return []
   return raw
@@ -428,6 +446,7 @@ export function conformProject(
       flipX: bool(tr.flipX, d.charTransform.flipX),
     },
     charWarp: conformWarp(raw.charWarp),
+    charDepthEdit: refs.character ? conformDepthEdit(raw.charDepthEdit) : EMPTY_DEPTH_EDIT,
     lighting: {
       lights: conformLights(li.lights),
       ambient: num(li.ambient, d.lighting.ambient, 0, 5),
