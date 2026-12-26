@@ -13,7 +13,6 @@ import {
   Fn,
   fract,
   If,
-  length,
   Loop,
   max,
   min,
@@ -31,6 +30,7 @@ import {
 import { BG_BASE_LIGHTS, type BackgroundRelightParams } from '@/fusion/bgRelight'
 import { FUSION_LIGHTS } from '@/fusion/params'
 import { sampleLevel } from './dof'
+import { applyTaggedLightUniforms, createTaggedLightUniforms, evalTaggedLight } from './lightEval'
 import { evalSh, type FloatNode, type Vec2Node, type Vec3Node, type Vec4Node } from './nodes'
 
 const LUMA = vec3(0.2126, 0.7152, 0.0722)
@@ -62,15 +62,9 @@ export interface BackgroundRelightInput {
 
 export function createBackgroundRelightNode(input: BackgroundRelightInput) {
   const v3 = () => uniform(new THREE.Vector3())
-  const makeBaseLight = () => ({
-    type: uniform(0),
-    vector: uniform(new THREE.Vector3(0, 0, 1)),
-    color: v3(),
-    softness: uniform(0),
-    radius: uniform(1),
-  })
+  const makeBaseLight = () => createTaggedLightUniforms()
   const makeCurrLight = () => ({
-    ...makeBaseLight(),
+    ...createTaggedLightUniforms(),
     deltaWeight: uniform(0),
   })
 
@@ -124,13 +118,12 @@ export function createBackgroundRelightNode(input: BackgroundRelightInput) {
           let sDelta: FloatNode = float(0)
           u.lights.forEach((l, i) => {
             const match = abs(slotIdx.sub(i)).lessThan(0.5)
-            const toL = l.vector.sub(P)
-            const d = length(toL)
-            const dir = normalize(mix(l.vector, toL.div(max(d, 1e-6)), l.type))
-            sDir = select(match, dir, sDir)
-            sDist = select(match, mix(z.mul(0.42), min(d, z.mul(0.55)), l.type), sDist)
-            sSoft = select(match, l.softness, sSoft)
-            sDelta = select(match, l.deltaWeight, sDelta)
+            const ev = evalTaggedLight(l, P, N, V)
+            sDir = select(match, ev.dir, sDir)
+            sDist = select(match, mix(z.mul(0.42), min(ev.dist, z.mul(0.55)), ev.isLocal), sDist)
+            sSoft = select(match, l.params.x, sSoft)
+            // 独立轮廓光（typeTag === 4）不参与背景屏幕空间阴影
+            sDelta = select(match, l.deltaWeight.mul(float(1).sub(ev.isRim)), sDelta)
           })
 
           const ndl = dot(N, sDir)
@@ -182,14 +175,10 @@ export function createBackgroundRelightNode(input: BackgroundRelightInput) {
       // 2. 计算原图烘焙基准辐照度 E_base(P, N)
       let baseIrr: Vec3Node = max(evalSh(u.baseSh, N), vec3(0))
       u.baseLights.forEach((b) => {
-        const toLight = b.vector.sub(P)
-        const dist = length(toLight)
-        const point = b.type
-        const dir = normalize(mix(b.vector, toLight.div(max(dist, 1e-6)), point))
-        const r = dist.div(max(b.radius, 1e-4))
-        const atten = mix(1, float(1).div(r.mul(r).add(1)), point)
-        const wrap = max(dot(N, dir).add(b.softness).div(b.softness.add(1)), 0)
-        baseIrr = baseIrr.add(b.color.mul(atten).mul(wrap))
+        const ev = evalTaggedLight(b, P, N, V)
+        const softness = b.params.x
+        const wrap = max(dot(N, ev.dir).add(softness).div(softness.add(1)), 0)
+        baseIrr = baseIrr.add(b.color.mul(ev.atten).mul(wrap))
       })
 
       // 3. 计算目标辐照度 E_curr(P, N)、增量柔和间接补光 E_bounce 与物理 GGX Fresnel 增量高光
@@ -199,34 +188,31 @@ export function createBackgroundRelightNode(input: BackgroundRelightInput) {
       const ndv = max(dot(N, V), 0.001)
 
       u.lights.forEach((l, i) => {
-        const toLight = l.vector.sub(P)
-        const dist = length(toLight)
-        const point = l.type
-        const dir = normalize(mix(l.vector, toLight.div(max(dist, 1e-6)), point))
-        const r = dist.div(max(l.radius, 1e-4))
-        const atten = mix(1, float(1).div(r.mul(r).add(1)), point)
+        const ev = evalTaggedLight(l, P, N, V)
+        const softness = l.params.x
 
         const vis = select(
           abs(u.shadowIndices.x.sub(i)).lessThan(0.5),
           vis0,
           select(abs(u.shadowIndices.y.sub(i)).lessThan(0.5), vis1, select(abs(u.shadowIndices.z.sub(i)).lessThan(0.5), vis2, float(1))),
         )
-        const col = l.color.mul(atten)
-        const ndl = dot(N, dir)
-        const wrap = max(ndl.add(l.softness).div(l.softness.add(1)), 0)
+        // ev.atten 对 rim (typeTag === 4) 恒为 0，自动跳过不污染背景比值
+        const col = l.color.mul(ev.atten)
+        const ndl = dot(N, ev.dir)
+        const wrap = max(ndl.add(softness).div(softness.add(1)), 0)
         currIrr = currIrr.add(col.mul(wrap).mul(vis))
 
-        // 柔和间接补光：仅对增量/新增光源生效，让彩色点光源与新方向光在周围墙面产生自然环境溢色
+        // 柔和间接补光：仅对增量/新增光源生效，让局部光源与新方向光在周围墙面产生自然环境溢色
         const hemi = saturate(ndl.mul(0.35).add(0.45))
-        const bounceGain = mix(0.06, 0.14, point).mul(l.deltaWeight)
+        const bounceGain = mix(0.06, 0.14, ev.isLocal).mul(l.deltaWeight)
         bounceIrr = bounceIrr.add(col.mul(hemi).mul(bounceGain))
 
-        // GGX 微表面 + Schlick Fresnel 高光：仅对增量/变动光源生效，避免给原图烘焙光照加假反光
-        const hVec = normalize(dir.add(V))
+        // GGX 微表面 + Schlick Fresnel 高光：仅对增量/变动光源生效，面光源采用反射代表点 specDir
+        const hVec = normalize(ev.specDir.add(V))
         const ndh = max(dot(N, hVec), 0)
         const vdh = max(dot(V, hVec), 0)
         const posNdl = max(ndl, 0.001)
-        const roughness = mix(0.24, 0.68, l.softness).add(smoothstep(0.3, 0.9, baseLuma).mul(0.12)).clamp(0.2, 0.82)
+        const roughness = mix(0.24, 0.68, softness).add(smoothstep(0.3, 0.9, baseLuma).mul(0.12)).clamp(0.2, 0.82)
         const a = roughness.mul(roughness)
         const a2 = a.mul(a)
         const dDenom = ndh.mul(ndh).mul(a2.sub(1)).add(1)
@@ -286,21 +272,12 @@ export function applyBackgroundRelightParams(u: BackgroundRelightUniforms, param
   u.shadowIndices.value.set(params.shadowLightIndices[0], params.shadowLightIndices[1], params.shadowLightIndices[2])
   u.baseSh.forEach((node, k) => node.value.set(params.baseAmbient[k * 3], params.baseAmbient[k * 3 + 1], params.baseAmbient[k * 3 + 2]))
   u.baseLights.forEach((node, i) => {
-    const l = params.baseLights[i]
-    node.type.value = l?.type ?? 0
-    node.vector.value.set(...(l?.vector ?? [0, 0, 1]))
-    node.color.value.set(...(l?.color ?? [0, 0, 0]))
-    node.softness.value = l?.softness ?? 0
-    node.radius.value = Math.max(l?.radius ?? params.referenceDistance, 1e-4)
+    applyTaggedLightUniforms(node, params.baseLights[i], params.referenceDistance)
   })
   u.sh.forEach((node, k) => node.value.set(params.ambient[k * 3], params.ambient[k * 3 + 1], params.ambient[k * 3 + 2]))
   u.lights.forEach((node, i) => {
     const l = params.lights[i]
-    node.type.value = l?.type ?? 0
-    node.vector.value.set(...(l?.vector ?? [0, 0, 1]))
-    node.color.value.set(...(l?.color ?? [0, 0, 0]))
-    node.softness.value = l?.softness ?? 0
-    node.radius.value = Math.max(l?.radius ?? params.referenceDistance, 1e-4)
+    applyTaggedLightUniforms(node, l, params.referenceDistance)
     node.deltaWeight.value = l?.deltaWeight ?? 0
   })
 }

@@ -1,13 +1,33 @@
-import { describe, expect, it } from 'vitest'
-import { newPointLight } from '@/lighting/model'
-import { conformProject, isV2ManifestText, manifestPane, manifestSlots, ProjectError, projectManifest, readManifest } from './project'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  isAreaLight,
+  isPointLight,
+  isRimLight,
+  isSpotLight,
+  newAreaLight,
+  newDirectionalLight,
+  newPointLight,
+  newRimLight,
+  newSpotLight,
+} from '@/lighting/model'
+import {
+  conformLightsWithWarnings,
+  conformProject,
+  isV2ManifestText,
+  manifestPane,
+  manifestSlots,
+  PROJECT_FORMAT_VERSION,
+  ProjectError,
+  projectManifest,
+  readManifest,
+} from './project'
 import { createInitialDoc } from './store'
 
-describe('v2 project manifest serialization & validation', () => {
+describe('v2/v3 project manifest serialization & migration', () => {
   const bgRef = { id: 'a1', name: 'street.jpg', width: 1920, height: 1080, sourceWidth: 1920, sourceHeight: 1080, hasTransparency: false }
   const chRef = { id: 'a2', name: 'hero.png', width: 900, height: 1400, sourceWidth: 900, sourceHeight: 1400, hasTransparency: true }
 
-  it('round-trips v2 doc state including physical radius, relight mode, and creative wheels', () => {
+  it('round-trips v3 doc state with all 5 light types, relight mode, and creative wheels', () => {
     const doc = createInitialDoc()
     doc.background = bgRef
     doc.character = chRef
@@ -23,8 +43,13 @@ describe('v2 project manifest serialization & validation', () => {
       scaleFactor: 1.45,
       localGroundNormal: true,
     }
+    const sun = newDirectionalLight(0.9)
+    const pt = newPointLight({ x: 320, y: 240, depth: 0.6 }, 1.4, 2.35)
+    const spot = { ...newSpotLight({ x: 500, y: 120, depth: 0.55 }, [0, -0.8, -0.6], 1.5, 3.0), innerAngle: 0.25, outerAngle: 0.65 }
+    const area = { ...newAreaLight({ x: 200, y: 300, depth: 0.5 }, [0.5, -0.2, -0.84], 1.2, 2.8), width: 1.8, height: 0.9 }
+    const rim = { ...newRimLight([0.4, 0.5, -0.76], 1.3), width: 1.4, wrap: 0.65 }
     doc.lighting = {
-      lights: [newPointLight({ x: 320, y: 240, depth: 0.6 }, 1.4, 2.35)],
+      lights: [pt, sun, spot, area, rim],
       ambient: 0.75,
       analyzedFor: bgRef.id,
     }
@@ -40,20 +65,121 @@ describe('v2 project manifest serialization & validation', () => {
     const text = JSON.stringify(manifest)
     expect(isV2ManifestText(text)).toBe(true)
     const parsed = readManifest(text)
-    expect(parsed.formatVersion).toBe(2)
+    expect(parsed.formatVersion).toBe(PROJECT_FORMAT_VERSION)
+    expect(parsed.formatVersion).toBe(3)
     expect(parsed.app).toBe('Anime2Rel')
     expect(manifestPane(parsed)).toBe('post')
     expect(manifestSlots(parsed)).toEqual({ background: 'hash-bg', character: 'hash-ch' })
 
     const restored = conformProject(parsed, { background: bgRef, character: chRef })
+    expect(restored.formatVersion).toBe(3)
     expect(restored.scene.fovDeg).toBeCloseTo(42.5)
     expect(restored.scene.fovSource).toBe('vanishing')
     expect(restored.scene.scaleFactor).toBeCloseTo(1.45)
     expect(restored.scene.localGroundNormal).toBe(true)
-    expect(restored.lighting.lights[0].radius).toBeCloseTo(2.35)
+    expect(restored.lighting.lights).toHaveLength(5)
+
+    const [rPt, rSun, rSpot, rArea, rRim] = restored.lighting.lights
+    expect(isPointLight(rPt) && rPt.radius).toBeCloseTo(2.35)
+    expect(rSun.type).toBe('directional')
+    expect(isSpotLight(rSpot) && rSpot.innerAngle).toBeCloseTo(0.25)
+    expect(isSpotLight(rSpot) && rSpot.outerAngle).toBeCloseTo(0.65)
+    expect(isAreaLight(rArea) && rArea.width).toBeCloseTo(1.8)
+    expect(isAreaLight(rArea) && rArea.height).toBeCloseTo(0.9)
+    expect(isRimLight(rRim) && rRim.width).toBeCloseTo(1.4)
+    expect(isRimLight(rRim) && rRim.wrap).toBeCloseTo(0.65)
+    expect(isRimLight(rRim) && rRim.affectsBackground).toBe(false)
+
     expect(restored.fusion.backgroundRelight.mode).toBe('newOnly')
     expect(restored.grade.creative.wheels.lift).toEqual({ hue: 215, amount: 0.4, luma: -0.15 })
     expect(restored.grade.creative.split.highlight).toEqual({ hue: 48, amount: 0.3 })
+  })
+
+  it('losslessly migrates legacy v2 manifests to v3 in memory', () => {
+    const v2Manifest = {
+      formatVersion: 2,
+      app: 'Anime2Rel',
+      savedAt: '2026-01-01T00:00:00.000Z',
+      pane: 'fusion',
+      assets: [{ key: 'hash-bg', name: 'street.jpg', type: 'image/jpeg' }],
+      slots: { background: 'hash-bg', character: null },
+      luts: [],
+      doc: {
+        lighting: {
+          ambient: 0.9,
+          analyzedFor: 'a1',
+          lights: [
+            {
+              id: 'sun-v2',
+              type: 'directional',
+              enabled: true,
+              direction: [-0.5, 0.5, 0.70710678],
+              position: { x: 0, y: 0, depth: 0.5 },
+              color: [1, 0.95, 0.9],
+              kelvin: 5200,
+              intensity: 0.85,
+              softness: 0.15,
+              radius: null,
+              origin: { sources: ['B'], confidence: 0.88 },
+            },
+            {
+              id: 'lamp-v2',
+              type: 'point',
+              enabled: true,
+              direction: [0, 1, 0],
+              position: { x: 640, y: 360, depth: 0.62 },
+              color: [1, 0.8, 0.5],
+              kelvin: null,
+              intensity: 1.2,
+              softness: 0.4,
+              radius: 1.75,
+              origin: null,
+            },
+          ],
+        },
+      },
+    }
+    const text = JSON.stringify(v2Manifest)
+    expect(isV2ManifestText(text)).toBe(true)
+    const parsed = readManifest(text)
+    expect(parsed.formatVersion).toBe(2)
+
+    const restored = conformProject(parsed, { background: bgRef, character: null })
+    expect(restored.formatVersion).toBe(3)
+    expect(restored.lighting.lights).toHaveLength(2)
+    expect(restored.lighting.lights[0].type).toBe('directional')
+    expect(restored.lighting.lights[1].type).toBe('point')
+    if (isPointLight(restored.lighting.lights[1])) {
+      expect(restored.lighting.lights[1].position).toEqual({ x: 640, y: 360, depth: 0.62 })
+      expect(restored.lighting.lights[1].radius).toBeCloseTo(1.75)
+    }
+  })
+
+  it('sanitizes invalid light fields and warns instead of coercing unknown light types to directional', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const result = conformLightsWithWarnings([
+      { id: 'bad-spot', type: 'spot', innerAngle: 1.2, outerAngle: 0.2, position: { x: 100, y: 200, depth: -5 } },
+      { id: 'future-tube', type: 'tube', enabled: true, intensity: 1.5, color: [1, 0, 1] },
+      { id: 'bad-rim', type: 'rim', width: 99, wrap: -2, affectsBackground: true },
+    ])
+    warnSpy.mockRestore()
+
+    expect(result.lights).toHaveLength(2)
+    expect(result.warnings).toHaveLength(1)
+    expect(result.warnings[0]).toContain('tube')
+
+    const [spot, rim] = result.lights
+    expect(isSpotLight(spot)).toBe(true)
+    if (isSpotLight(spot)) {
+      expect(spot.outerAngle).toBeGreaterThan(spot.innerAngle)
+      expect(spot.position.depth).toBeGreaterThanOrEqual(0)
+    }
+    expect(isRimLight(rim)).toBe(true)
+    if (isRimLight(rim)) {
+      expect(rim.width).toBeLessThanOrEqual(3)
+      expect(rim.wrap).toBeGreaterThanOrEqual(0)
+      expect(rim.affectsBackground).toBe(false)
+    }
   })
 
   it('rejects legacy v1 project manifests with a clear error', () => {

@@ -200,11 +200,16 @@ export function shadowParams({ doc, background, info, ambient, character, ground
   const a = Math.max(2, half * s.contactSize * 1.15)
   const center = layerUVToDoc(doc, { x: uc, y: v })
 
-  // 阴影颜色：挡住主光源（地面上贡献最大的光源）后剩下的光照与全部光照之比
+  // 阴影颜色：挡住主光源（地面上贡献最大的光源，自动忽略独立轮廓光 rim）后剩下的光照与全部光照之比
   const amb: ShRgb = Float64Array.from(ambient ?? new Array<number>(27).fill(0), (x) => x * doc.lighting.ambient)
-  const lights = doc.lighting.lights.filter((l) => l.enabled).map((l) => effectiveLight(l, at, bg, fov, scale))
+  const enabledAll = doc.lighting.lights.filter((l) => l.enabled)
+  const shadowCandidates = enabledAll
+    .map((light, enabledIndex) => ({ light, enabledIndex }))
+    .filter(({ light }) => light.type !== 'rim')
+  const lights = shadowCandidates.map(({ light }) => effectiveLight(light, at, bg, fov, scale))
   const contribution = lights.map((l) => wrapDiffuse(dot(normal, l.direction), l.softness) * dot(l.color, LUMA))
-  const main = contribution.length ? contribution.indexOf(Math.max(...contribution)) : -1
+  const bestContrib = contribution.length ? Math.max(...contribution) : 0
+  const main = bestContrib > 1e-6 ? contribution.indexOf(bestContrib) : -1
   const total = shade(normal, amb, lights)
   const rest = shade(
     normal,
@@ -234,20 +239,50 @@ export function shadowParams({ doc, background, info, ambient, character, ground
   const reference = info?.reliefMedian ?? 0.5
   let map: ShadowMapInfo | null = null
   if (main >= 0 && ((mode === 'surface' && cast.strength > 0) || s.self > 0)) {
-    const mainLight = doc.lighting.lights.filter((l) => l.enabled)[main]
+    const { light: mainLight, enabledIndex } = shadowCandidates[main]
     const body = s.bodyDepth * height
     const near = groundZ - (RELIEF_RANGE[1] - reference) * relief
     const far = groundZ + (reference - RELIEF_RANGE[0]) * relief
     // 不透明区域的包围盒经变形后的外框：变形是连续的，边界的像就围住了整个区域
     const outline = isIdentityWarp(doc.charWarp) ? characterBox(doc, bbox) : characterOutline(doc, 8, bbox)
     const corners = extrudeCorners(occupancyCorners(boundingRect(outline, 0.05), bg, focal, Math.max(near, groundZ * 0.05), far), normal, body)
-    const light =
-      mainLight.type === 'directional'
-        ? { point: false, vector: mainLight.direction }
-        : { point: true, vector: unproject(mainLight.position, mainLight.position.depth, bg, fov, scale) }
-    const params = shadowMapParams(light, corners)
+    let shadowInput: Parameters<typeof shadowMapParams>[0]
+    let areaPenumbraBoost = 0
+    if (mainLight.type === 'directional') {
+      shadowInput = { projection: 'ortho', vector: mainLight.direction }
+    } else if (mainLight.type === 'spot') {
+      shadowInput = {
+        projection: 'perspective',
+        vector: unproject(mainLight.position, mainLight.position.depth, bg, fov, scale),
+        direction: mainLight.direction,
+        outerAngle: mainLight.outerAngle,
+      }
+    } else if (mainLight.type === 'area') {
+      shadowInput = {
+        projection: 'perspective',
+        vector: unproject(mainLight.position, mainLight.position.depth, bg, fov, scale),
+      }
+      areaPenumbraBoost = Math.sqrt(Math.max(mainLight.width * mainLight.height, 0)) * 0.14
+    } else if (mainLight.type === 'point') {
+      shadowInput = {
+        projection: 'perspective',
+        vector: unproject(mainLight.position, mainLight.position.depth, bg, fov, scale),
+      }
+    } else {
+      shadowInput = { projection: 'ortho', vector: [0, 1, 0] }
+    }
+    const params = shadowMapParams(shadowInput, corners)
     const sin = Math.max(0.05, dot(normal, lights[main].direction))
-    if (params) map = { ...params, body, floor: dot(at, normal), penumbra: (0.02 + 0.25 * s.castSoftness) * sin, self: s.self, lightIndex: main }
+    if (params) {
+      map = {
+        ...params,
+        body,
+        floor: dot(at, normal),
+        penumbra: (0.02 + 0.25 * s.castSoftness) * sin + areaPenumbraBoost,
+        self: s.self,
+        lightIndex: enabledIndex,
+      }
+    }
   }
   const bounce = groundColor ? g.bounce : 0
   const grounding =

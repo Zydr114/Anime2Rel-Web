@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { pixelToRay } from '@/algo/camera'
-import { DEFAULT_LIGHTING, newDirectionalLight, type Light } from '@/lighting/model'
+import { DEFAULT_LIGHTING, newDirectionalLight, newPointLight, type Light } from '@/lighting/model'
 import { flarePreset, FOLLOW_APERTURE, newFlareElement } from './flare'
 import { DEFAULT_POST, postParams, raysLight } from './post'
 
@@ -10,7 +10,7 @@ describe('raysLight', () => {
   it('projects lights in front of the camera and prefers the strongest directional light', () => {
     const behind = { ...newDirectionalLight(2), direction: [0, 0.5, 0.866] } as Light
     const sun = { ...newDirectionalLight(0.5), direction: pixelToRay({ x: 600, y: 90 }, size, 60) }
-    const lamp: Light = { ...newDirectionalLight(3), type: 'point', position: { x: 200, y: 300, depth: 0.5 } }
+    const lamp: Light = newPointLight({ x: 200, y: 300, depth: 0.5 }, 3)
     const lighting = { ...DEFAULT_LIGHTING, lights: [lamp, behind, sun] }
     const auto = raysLight(lighting, null, size, 60)
     expect(auto?.light).toBe(sun)
@@ -33,7 +33,7 @@ describe('postParams', () => {
 })
 
 describe('flare params', () => {
-  const lamp = (x: number, y: number): Light => ({ ...newDirectionalLight(1), type: 'point', position: { x, y, depth: 0.5 } })
+  const lamp = (x: number, y: number): Light => newPointLight({ x, y, depth: 0.5 }, 1)
   const flare = (light: Light, elements = flarePreset('soft-sun')) =>
     postParams({ ...DEFAULT_POST, flare: { ...DEFAULT_POST.flare, enabled: true, elements } }, { ...DEFAULT_LIGHTING, lights: [light] }, size, 60, { blades: 6, rotation: 0.5 })
 

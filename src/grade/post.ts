@@ -6,7 +6,7 @@ import { rayToPixel } from '@/algo/camera'
 import { hexToLinear, srgbToLinear } from '@/algo/color'
 import type { Point, Size } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
-import type { Light, LightingDoc } from '@/lighting/model'
+import { hasLightPosition, type Light, type LightingDoc } from '@/lighting/model'
 import { DISTORTION_SCALE, distortionZoom } from './distortion'
 import { DEFAULT_FLARE, flareScale, MAX_FLARE_ELEMENTS, packFlareElements, type FlareDoc } from './flare'
 
@@ -164,7 +164,7 @@ export interface PostParams {
 /** 按画面中的位置选择光束的光源：手动指定的光源，或自动选择最强的光源（优先方向光）。光源在相机后方时返回 null */
 export function raysLight(lighting: LightingDoc, id: string | null, size: Size, fovDeg: number): { light: Light; uv: Point } | null {
   const project = (l: Light): Point | null => {
-    if (l.type === 'point') return { x: l.position.x / size.width, y: l.position.y / size.height }
+    if (hasLightPosition(l)) return { x: l.position.x / size.width, y: l.position.y / size.height }
     const p = rayToPixel(l.direction, size, fovDeg)
     return p && { x: p.x / size.width, y: p.y / size.height }
   }

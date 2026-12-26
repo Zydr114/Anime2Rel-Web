@@ -101,7 +101,7 @@ export function createShadowPass(
   const w = select(hit.greaterThan(0.5), smoothstep(SNAP[0], SNAP[1], deviation), float(1))
   const x = ray.mul(mix(t, zBackground, w))
   const n = normalize(mix(u.normal, background.normal.mul(2).sub(1), w))
-  const toLight = select(mu.point.greaterThan(0.5), normalize(mu.light.sub(x)), mu.forward.negate())
+  const toLight = select(mu.projection.greaterThan(0.5), normalize(mu.light.sub(x)), mu.forward.negate())
   // 背朝主光源的表面本来没有直射光，不再加深；超过最远距离的地方不接影子
   const facing = smoothstep(0, 0.15, dot(n, toLight))
   const near = step(max(u.depthScale.z, 1e-6).mul(1.001), inverse)

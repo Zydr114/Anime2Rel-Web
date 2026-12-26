@@ -3,23 +3,25 @@
  *
  * 核心原则（退光取代而非叠加）：
  * - 照片本身已烘焙原始光照 E_base(P, N)（来自背景自动分析的环境 SH 与原始候选光源）；
- * - 「取代原光（replace）」模式以 E_curr / E_base 进行正则化比值重打光：
- *   * 未改动分析光源时 E_curr ≡ E_base，比值恒为 1，绝不对原背景二次叠加光照、阴影或高光；
- *   * 移动、改色、减弱或关闭分析光源时，自动从背景中退掉原光照并用新光照取代；
- *   * 手动新增光源时，以增量方式叠加漫反射、柔和间接补光、GGX Fresnel 高光与多光源屏幕空间阴影。
- * - 「仅新光源（newOnly）」模式把分析光源固定视作原图已有光照，仅让手动新增光源（origin === null）参与背景重光照，
- *   防止微调分析误差校准立绘时误改原背景。
+ * - 「取代原光（replace）」模式以 E_curr / E_base 进行正则化比值重打光；
+ * - 「仅新光源（newOnly）」模式把分析光源固定视作原图已有光照，仅让手动新增光源（origin === null）参与背景重光照；
+ * - 独立轮廓光（type === 'rim'，affectsBackground === false）始终被排除在背景重光照之外，避免污染背景比值。
  */
-import { normalize, unproject, type DepthScale } from '@/algo/camera'
+import { unproject, type DepthScale } from '@/algo/camera'
 import { luminance } from '@/algo/cat'
 import { clamp, type Point, type Size } from '@/algo/geometry'
 import { focalLength } from '@/algo/normals'
 import { evalSh, type ShRgb, type Vec3 } from '@/algo/sh'
-import { pointAttenuation, wrapDiffuse } from '@/algo/shading'
+import { wrapDiffuse } from '@/algo/shading'
 import type { LightCandidate } from '@/analysis/protocol'
-import { POINT_ENABLE_CONFIDENCE, pointLightRadius, type Light, type LightingDoc } from '@/lighting/model'
+import {
+  LIGHT_TYPE_TAG,
+  lightsFromCandidates,
+  type Light,
+  type LightingDoc,
+} from '@/lighting/model'
 import type { BackgroundRelightMode, FusionDoc } from './model'
-import { FUSION_LIGHTS, type FusionLight } from './params'
+import { effectiveFusionLight, FUSION_LIGHTS, packFusionLight, type FusionLight } from './params'
 
 /** 传给着色器的基准分析光源上限（自动分析最多输出 MAX_CANDIDATES = 3 盏） */
 export const BG_BASE_LIGHTS = 4
@@ -92,64 +94,26 @@ function vec3Dist(a: Vec3, b: Vec3): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 }
 
-function toFusionLight(light: Pick<Light, 'type' | 'direction' | 'position' | 'color' | 'intensity' | 'softness' | 'radius'>, size: Size, fovDeg: number, depthScale: DepthScale, referenceDistance: number): FusionLight {
-  const color: Vec3 = [light.color[0] * light.intensity, light.color[1] * light.intensity, light.color[2] * light.intensity]
-  const radius = pointLightRadius(light, referenceDistance)
-  if (light.type === 'directional') {
-    return { type: 0, vector: normalize(light.direction), color, softness: light.softness, radius }
-  }
-  return {
-    type: 1,
-    vector: unproject(light.position, light.position.depth, size, fovDeg, depthScale),
-    color,
-    softness: light.softness,
-    radius,
-  }
+const affectsBg = (l: Light): boolean => l.enabled && l.type !== 'rim'
+
+function toFusionLight(light: Light, size: Size, fovDeg: number, depthScale: DepthScale, referenceDistance: number): FusionLight {
+  return packFusionLight(light, size, fovDeg, depthScale, referenceDistance, 1)
 }
 
 function baselineFromCandidates(candidates: readonly LightCandidate[], size: Size, fovDeg: number, depthScale: DepthScale, referenceDistance: number): FusionLight[] {
-  const firstDirectional = candidates.findIndex((c) => c.type === 'directional')
-  const active: FusionLight[] = []
-  for (let i = 0; i < candidates.length && active.length < BG_BASE_LIGHTS; i++) {
-    const c = candidates[i]
-    const enabled = c.type === 'directional' ? i === firstDirectional : c.confidence >= POINT_ENABLE_CONFIDENCE
-    if (!enabled) continue
-    const position = c.position ? { x: c.position.u * size.width, y: c.position.v * size.height, depth: c.position.depth } : { x: size.width / 2, y: size.height / 2, depth: 0.5 }
-    active.push(
-      toFusionLight(
-        {
-          type: c.type,
-          direction: c.direction,
-          position,
-          color: c.color,
-          intensity: c.intensity,
-          softness: c.softness,
-          radius: null,
-        },
-        size,
-        fovDeg,
-        depthScale,
-        referenceDistance,
-      ),
-    )
-  }
-  return active
-}
-
-function effectiveAtPoint(light: FusionLight, at: Vec3): { direction: Vec3; color: Vec3 } {
-  if (light.type === 0) return { direction: light.vector, color: light.color }
-  const v: Vec3 = [light.vector[0] - at[0], light.vector[1] - at[1], light.vector[2] - at[2]]
-  const k = pointAttenuation(Math.hypot(...v), light.radius)
-  return { direction: normalize(v), color: [light.color[0] * k, light.color[1] * k, light.color[2] * k] }
+  return lightsFromCandidates(candidates, size)
+    .filter(affectsBg)
+    .slice(0, BG_BASE_LIGHTS)
+    .map((l) => toFusionLight(l, size, fovDeg, depthScale, referenceDistance))
 }
 
 function hemisphereRefLuma(ambient: ShRgb, lights: readonly FusionLight[], at: Vec3): number {
-  const atCenter = lights.map((l) => effectiveAtPoint(l, at))
+  const atCenter = lights.map((l) => effectiveFusionLight(l, at))
   const ref: Vec3 = [0, 0, 0]
   for (const n of HEMISPHERE) {
     const s = evalSh(ambient, n).map((v) => Math.max(0, v))
     atCenter.forEach((l, i) => {
-      const d = wrapDiffuse(n[0] * l.direction[0] + n[1] * l.direction[1] + n[2] * l.direction[2], lights[i].softness)
+      const d = wrapDiffuse(n[0] * l.direction[0] + n[1] * l.direction[1] + n[2] * l.direction[2], lights[i].params[0])
       for (let c = 0; c < 3; c++) s[c] += l.color[c] * d
     })
     for (let c = 0; c < 3; c++) ref[c] += s[c] / HEMISPHERE.length
@@ -167,14 +131,24 @@ function makeConstantSh(lumaValue: number): ShRgb {
 }
 
 function lightsMatch(a: FusionLight, b: FusionLight): boolean {
-  if (a.type !== b.type) return false
-  if (Math.abs(a.softness - b.softness) > 1e-3) return false
+  if (a.typeTag !== b.typeTag) return false
+  if (Math.abs(a.params[0] - b.params[0]) > 1e-3) return false
   if (vec3Dist(a.color, b.color) > 1e-3) return false
-  if (a.type === 0) {
-    const d = a.vector[0] * b.vector[0] + a.vector[1] * b.vector[1] + a.vector[2] * b.vector[2]
+  if (a.typeTag === LIGHT_TYPE_TAG.directional) {
+    const d = a.direction[0] * b.direction[0] + a.direction[1] * b.direction[1] + a.direction[2] * b.direction[2]
     return d > 1 - 1e-5
   }
-  return vec3Dist(a.vector, b.vector) < 1e-3 && Math.abs(a.radius - b.radius) < 1e-3
+  const samePos = vec3Dist(a.position, b.position) < 1e-3 && Math.abs(a.params[1] - b.params[1]) < 1e-3
+  if (!samePos) return false
+  if (a.typeTag === LIGHT_TYPE_TAG.spot) {
+    const d = a.direction[0] * b.direction[0] + a.direction[1] * b.direction[1] + a.direction[2] * b.direction[2]
+    return d > 1 - 1e-5 && Math.abs(a.params[2] - b.params[2]) < 1e-3 && Math.abs(a.params[3] - b.params[3]) < 1e-3
+  }
+  if (a.typeTag === LIGHT_TYPE_TAG.area) {
+    const d = a.direction[0] * b.direction[0] + a.direction[1] * b.direction[1] + a.direction[2] * b.direction[2]
+    return d > 1 - 1e-5 && vec3Dist(a.right, b.right) < 1e-3 && vec3Dist(a.up, b.up) < 1e-3
+  }
+  return true
 }
 
 function sameLightSet(curr: readonly FusionLight[], base: readonly FusionLight[]): boolean {
@@ -205,11 +179,11 @@ function computeDeltaWeight(curr: FusionLight, baseLights: readonly FusionLight[
   let best: FusionLight | null = null
   let bestScore = Infinity
   for (const b of baseLights) {
-    if (b.type !== curr.type) continue
+    if (b.typeTag !== curr.typeTag) continue
     const geom =
-      curr.type === 0
-        ? Math.acos(clamp(curr.vector[0] * b.vector[0] + curr.vector[1] * b.vector[1] + curr.vector[2] * b.vector[2], -1, 1))
-        : vec3Dist(curr.vector, b.vector) / Math.max(b.radius, 0.25)
+      curr.typeTag === LIGHT_TYPE_TAG.directional
+        ? Math.acos(clamp(curr.direction[0] * b.direction[0] + curr.direction[1] * b.direction[1] + curr.direction[2] * b.direction[2], -1, 1))
+        : vec3Dist(curr.position, b.position) / Math.max(b.params[1], 0.25)
     const score = geom + vec3Dist(curr.color, b.color) * 0.5
     if (score < bestScore) {
       bestScore = score
@@ -219,12 +193,12 @@ function computeDeltaWeight(curr: FusionLight, baseLights: readonly FusionLight[
   if (!best) return 1
 
   let geomDiff: number
-  if (curr.type === 0) {
-    const angle = Math.acos(clamp(curr.vector[0] * best.vector[0] + curr.vector[1] * best.vector[1] + curr.vector[2] * best.vector[2], -1, 1))
+  if (curr.typeTag === LIGHT_TYPE_TAG.directional) {
+    const angle = Math.acos(clamp(curr.direction[0] * best.direction[0] + curr.direction[1] * best.direction[1] + curr.direction[2] * best.direction[2], -1, 1))
     geomDiff = angle / ((15 * Math.PI) / 180)
   } else {
-    const posDiff = vec3Dist(curr.vector, best.vector) / Math.max(curr.radius * 0.35, 0.25)
-    const radDiff = (Math.abs(curr.radius - best.radius) / Math.max(best.radius, 0.25)) * 0.5
+    const posDiff = vec3Dist(curr.position, best.position) / Math.max(curr.params[1] * 0.35, 0.25)
+    const radDiff = (Math.abs(curr.params[1] - best.params[1]) / Math.max(best.params[1], 0.25)) * 0.5
     geomDiff = Math.max(posDiff, radDiff)
   }
 
@@ -245,8 +219,8 @@ function computeDeltaWeight(curr: FusionLight, baseLights: readonly FusionLight[
 function selectShadowLights(lights: readonly BackgroundRelightLight[], at: Vec3): [number, number, number] {
   const scored: { index: number; score: number }[] = []
   lights.forEach((l, index) => {
-    if (l.deltaWeight <= 0.02) return
-    const eff = effectiveAtPoint(l, at)
+    if (l.typeTag === LIGHT_TYPE_TAG.rim || l.deltaWeight <= 0.02) return
+    const eff = effectiveFusionLight(l, at)
     const score = l.deltaWeight * luminance(eff.color)
     if (score > 1e-5) scored.push({ index, score })
   })
@@ -272,8 +246,8 @@ export function backgroundRelightParams(input: BackgroundRelightInputs): Backgro
   let hasChanges: boolean
 
   if (mode === 'newOnly') {
-    const newEnabled = lighting.lights.filter((l) => l.enabled && l.origin === null).slice(0, FUSION_LIGHTS)
-    const analyzedEnabled = lighting.lights.filter((l) => l.enabled && l.origin !== null)
+    const newEnabled = lighting.lights.filter((l) => affectsBg(l) && l.origin === null).slice(0, FUSION_LIGHTS)
+    const analyzedEnabled = lighting.lights.filter((l) => affectsBg(l) && l.origin !== null)
     const newFusion: BackgroundRelightLight[] = newEnabled.map((l) => ({
       ...toFusionLight(l, size, fovDeg, depthScale, referenceDistance),
       deltaWeight: 1,
@@ -296,11 +270,11 @@ export function backgroundRelightParams(input: BackgroundRelightInputs): Backgro
     baseLights = input.baselineCandidates
       ? baselineFromCandidates(input.baselineCandidates, size, fovDeg, depthScale, referenceDistance)
       : lighting.lights
-          .filter((l) => l.enabled && l.origin !== null)
+          .filter((l) => affectsBg(l) && l.origin !== null)
           .slice(0, BG_BASE_LIGHTS)
           .map((l) => toFusionLight(l, size, fovDeg, depthScale, referenceDistance))
 
-    const enabledLights = lighting.lights.filter((l) => l.enabled).slice(0, FUSION_LIGHTS)
+    const enabledLights = lighting.lights.filter(affectsBg).slice(0, FUSION_LIGHTS)
     currLights = enabledLights.map((l) => {
       const f = toFusionLight(l, size, fovDeg, depthScale, referenceDistance)
       return { ...f, deltaWeight: computeDeltaWeight(f, baseLights, l.origin !== null) }

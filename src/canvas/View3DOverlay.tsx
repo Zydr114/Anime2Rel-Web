@@ -1,14 +1,18 @@
 /**
- * 增强版物理米制 3D 视口交互层：
+ * 增强版物理米制 3D 视口交互层（支持全部 5 种光源与 3D 线框 gizmo）：
  * - 顶部视角预设胶囊（原相机 / 透视 / 俯视 / 左侧 / 右侧 / 2D 小窗开关）；
- * - 3D 方向光（太阳）球面拖拽 + 水平轨道圆环 + 光线箭头 + Shift 15° 吸附；
- * - 3D 点光源空间拖拽 + 落到真实参考网格 gridY 的投影虚线/地面圈 + Alt 沿视线推拉深度；
+ * - 方向光 / 独立轮廓光：球面拖拽 + 水平轨道圆环 + 光线箭头 + Shift 15° 吸附；
+ * - 点光源 / 聚光灯 / 矩形面光源：3D 空间拖拽 + 地面参考投影虚线/圆环 + Alt 沿视线推拉深度；
+ * - 聚光灯 3D 线框光锥 + 目标点拖拽手柄；矩形面光源 3D 线框发光面 + 目标点拖拽手柄；
  * - 3D 人物接地圆环拖拽：沿真实接地点水平面自由移动人物，自动保持真实物理身高（米）不变！
  */
 import { useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { normalize } from '@/algo/camera'
 import { linearToHex } from '@/algo/color'
 import type { Point } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
+import type { LightType } from '@/lighting/model'
+import { getLightSpec } from '@/lighting/registry'
 import { planeHit, snapDirection, sphereDirection } from '@/scene3d/drag'
 import { characterPlacementFromWorldGround, lampFromWorld, type Scene3dLight, type SceneLayout } from '@/scene3d/layout'
 import { directionToCamera, projectToScreen, screenRay, type Projection, type View3dPreset } from '@/scene3d/space'
@@ -17,12 +21,15 @@ import { useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
 
 const HANDLE = 10
+const TARGET_HANDLE = 7
 const SNAP = (15 * Math.PI) / 180
 const DEPTH_SPEED = 0.005
 const SEGMENTS = 72
+const CONE_SEGMENTS = 36
 
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const add = (a: Vec3, b: Vec3, k = 1): Vec3 => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k]
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 function segment(p: Projection, a: Vec3, b: Vec3): [Point, Point] | null {
   const near = 1e-4
@@ -54,12 +61,27 @@ function circle3d(center: Vec3, radius: number): Vec3[] {
   })
 }
 
+function ringInPlane3d(center: Vec3, axis: Vec3, radius: number, segments = CONE_SEGMENTS): { pts: Vec3[]; e1: Vec3; e2: Vec3 } {
+  const fwd = normalize(axis)
+  const helper: Vec3 = Math.abs(fwd[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
+  const e1 = normalize(cross(helper, fwd))
+  const e2 = normalize(cross(fwd, e1))
+  const pts = Array.from({ length: segments }, (_, i) => {
+    const a = (i / segments) * 2 * Math.PI
+    const c = Math.cos(a) * radius
+    const s = Math.sin(a) * radius
+    return [center[0] + e1[0] * c + e2[0] * s, center[1] + e1[1] * c + e2[1] * s, center[2] + e1[2] * c + e2[2] * s] as Vec3
+  })
+  return { pts, e1, e2 }
+}
+
 type ActiveDrag =
   | {
       kind: 'light'
+      mode: 'direction' | 'position' | 'target'
       pointerId: number
       lightId: string
-      type: 'directional' | 'point'
+      type: LightType
       offset: Point
       anchor: Vec3
       anchorY: number
@@ -103,7 +125,13 @@ export function View3DOverlay({
     return { x: e.clientX - r.left, y: e.clientY - r.top }
   }
 
-  const beginLight = (e: ReactPointerEvent<SVGElement>, l: Scene3dLight, at: Point) => {
+  const beginLight = (
+    e: ReactPointerEvent<SVGElement>,
+    l: Scene3dLight,
+    mode: 'direction' | 'position' | 'target',
+    at: Point,
+    anchor: Vec3,
+  ) => {
     if (e.button !== 0) return
     e.stopPropagation()
     e.preventDefault()
@@ -114,11 +142,12 @@ export function View3DOverlay({
     const viewer = add(p.position, layout.target, -1)
     dragRef.current = {
       kind: 'light',
+      mode,
       pointerId: e.pointerId,
       lightId: l.id,
       type: l.type,
       offset: { x: at.x - s.x, y: at.y - s.y },
-      anchor: l.position,
+      anchor,
       anchorY: e.clientY,
       alt: e.altKey,
       near: dot(add(l.position, layout.target, -1), viewer) >= 0,
@@ -163,12 +192,25 @@ export function View3DOverlay({
 
     const light = layout.lights.find((x) => x.id === d.lightId)
     if (!light) return
-    if (d.type === 'directional') {
+
+    if (d.mode === 'direction') {
       const dir = sphereDirection(screenRay(p, s), layout.target, layout.sunRadius, d.near)
       const finalDir = directionToCamera(app.doc.scene, e.shiftKey ? snapDirection(dir, SNAP) : dir)
       app.updateLight(d.lightId, { direction: finalDir }, false)
       return
     }
+
+    if (d.mode === 'target') {
+      const worldHit = planeHit(screenRay(p, s), d.anchor, p.back)
+      if (!worldHit) return
+      const aimWorld = add(worldHit, light.position, -1)
+      if (Math.hypot(...aimWorld) > 1e-4) {
+        const dirWorld = normalize(aimWorld)
+        app.updateLight(d.lightId, { direction: directionToCamera(app.doc.scene, dirWorld) }, false)
+      }
+      return
+    }
+
     if (e.altKey !== d.alt) {
       const at = projectToScreen(p, light.position)
       d.alt = e.altKey
@@ -222,89 +264,197 @@ export function View3DOverlay({
     }
   }
 
-  // 光源 3D 手柄与参考线：仅在「融合」页面显示
+  // 光源 3D 手柄、光锥/面光源线框 gizmo 与参考线：仅在「融合」页面显示
   if (editorMode === 'fusion')
-  for (const l of layout.lights) {
-    const at = projectToScreen(p, l.position)
-    const active = l.id === selectedId
-    const color = linearToHex(l.color)
-    const opacity = l.enabled ? 1 : 0.4
-    const stroke = active ? '#fff' : 'rgba(0,0,0,0.75)'
-    const r = active ? HANDLE + 2 : HANDLE
+    for (const l of layout.lights) {
+      const at = projectToScreen(p, l.position)
+      const active = l.id === selectedId
+      const color = linearToHex(l.color)
+      const opacity = l.enabled ? 1 : 0.4
+      const stroke = active ? '#fff' : 'rgba(0,0,0,0.75)'
+      const r = active ? HANDLE + 2 : HANDLE
+      const spec = getLightSpec(l.type)
 
-    if (l.type === 'point') {
-      const foot: Vec3 = [l.position[0], layout.gridY, l.position[2]]
-      guides.push(
-        <g key={`guide-${l.id}`} opacity={opacity * (active ? 0.92 : 0.55)} stroke={color} fill="none">
-          <path d={path3d(p, [l.position, foot])} strokeWidth={1.6} strokeDasharray="4 4" />
-          <path d={path3d(p, circle3d(foot, Math.max(0.04, layout.reference * 0.035)), true)} strokeWidth={1.6} />
-        </g>,
-      )
-    } else if (active) {
-      const flat: Vec3 = [l.position[0], layout.target[1], l.position[2]]
-      guides.push(
-        <g key={`guide-${l.id}`} opacity={opacity * 0.72} stroke={color} fill="none">
-          <path d={path3d(p, circle3d(layout.target, layout.sunRadius), true)} strokeWidth={1.4} />
-          <path d={path3d(p, [l.position, flat])} strokeWidth={1.6} strokeDasharray="4 4" />
-          <path d={path3d(p, [layout.target, flat])} strokeWidth={1.2} strokeOpacity={0.65} />
-        </g>,
-      )
-    }
+      if (spec.capabilities.hasPosition) {
+        const foot: Vec3 = [l.position[0], layout.gridY, l.position[2]]
+        guides.push(
+          <g key={`guide-${l.id}`} opacity={opacity * (active ? 0.92 : 0.55)} stroke={color} fill="none">
+            <path d={path3d(p, [l.position, foot])} strokeWidth={1.6} strokeDasharray="4 4" />
+            <path d={path3d(p, circle3d(foot, Math.max(0.04, layout.reference * 0.035)), true)} strokeWidth={1.6} />
+          </g>,
+        )
 
-    if (!at) continue
-
-    const common = {
-      opacity,
-      style: { cursor: 'move' } as const,
-      onPointerDown: (e: ReactPointerEvent<SVGElement>) => beginLight(e, l, at),
-      onPointerMove: handleMove,
-      onPointerUp: handleEnd,
-      onPointerCancel: handleEnd,
-    }
-
-    if (l.type === 'point') {
-      markers.push(
-        <g key={`mk-${l.id}`} transform={`translate(${at.x} ${at.y})`} {...common}>
-          {active && <circle r={r + 10} fill="none" stroke="#fff" strokeOpacity={0.55} strokeDasharray="4 3" />}
-          <circle r={r + 5} fill={color} fillOpacity={0.28} />
-          <rect x={-4} y={r - 2} width={8} height={6} rx={1.5} fill="#8a8a8a" stroke={stroke} strokeWidth={1} />
-          <circle r={r} fill={color} stroke={stroke} strokeWidth={active ? 2.5 : 1.5} />
-        </g>,
-      )
-    } else {
-      const toward = projectToScreen(p, add(l.position, l.direction, -0.22 * layout.sunRadius))
-      const v = toward && { x: toward.x - at.x, y: toward.y - at.y }
-      const len = v ? Math.hypot(v.x, v.y) : 0
-      const deg = v ? (Math.atan2(v.y, v.x) * 180) / Math.PI : 0
-      markers.push(
-        <g key={`mk-${l.id}`} transform={`translate(${at.x} ${at.y})`} {...common}>
-          {active && <circle r={r + 10} fill="none" stroke="#fff" strokeOpacity={0.55} strokeDasharray="4 3" />}
-          {len > 2 && (
-            <g transform={`rotate(${deg})`} stroke={stroke} strokeWidth={1}>
-              <line x1={r + 8} y1={0} x2={r + 30} y2={0} stroke={color} strokeWidth={3} strokeLinecap="round" />
-              <path d={`M ${r + 28} -6 L ${r + 40} 0 L ${r + 28} 6 Z`} fill={color} />
-            </g>
-          )}
-          {Array.from({ length: 8 }, (_, i) => {
-            const a = (i * Math.PI) / 4
-            return (
-              <line
-                key={i}
-                x1={Math.cos(a) * (r + 2)}
-                y1={Math.sin(a) * (r + 2)}
-                x2={Math.cos(a) * (r + 7)}
-                y2={Math.sin(a) * (r + 7)}
-                stroke={color}
-                strokeWidth={2}
-                strokeLinecap="round"
-              />
+        // 聚光灯 3D 线框光锥 + 目标点手柄
+        if (l.type === 'spot') {
+          const coneLen = Math.min(Math.max(l.radius * 0.75, 0.5), Math.max(layout.reference * 0.75, 1.2))
+          const coneEnd = add(l.position, l.direction, coneLen)
+          const outerR = Math.tan(Math.min(l.outerAngle, 1.45)) * coneLen
+          const innerR = Math.tan(Math.min(l.innerAngle, 1.4)) * coneLen
+          const outerRing = ringInPlane3d(coneEnd, l.direction, outerR)
+          const innerRing = ringInPlane3d(coneEnd, l.direction, innerR)
+          const edgeCorners: Vec3[] = [
+            add(coneEnd, outerRing.e1, outerR),
+            add(coneEnd, outerRing.e1, -outerR),
+            add(coneEnd, outerRing.e2, outerR),
+            add(coneEnd, outerRing.e2, -outerR),
+          ]
+          guides.push(
+            <g key={`spot-cone-${l.id}`} opacity={opacity * (active ? 0.9 : 0.5)} stroke={color} fill="none">
+              <path d={path3d(p, outerRing.pts, true)} strokeWidth={active ? 1.8 : 1.2} />
+              <path d={path3d(p, innerRing.pts, true)} strokeWidth={1.1} strokeDasharray="3 3" strokeOpacity={0.75} />
+              <path d={path3d(p, [l.position, coneEnd])} strokeWidth={1.2} strokeDasharray="5 4" strokeOpacity={0.7} />
+              {edgeCorners.map((c, idx) => (
+                <path key={idx} d={path3d(p, [l.position, c])} strokeWidth={1.2} strokeOpacity={0.75} />
+              ))}
+            </g>,
+          )
+          const aimScreen = projectToScreen(p, coneEnd)
+          if (aimScreen) {
+            markers.push(
+              <g
+                key={`aim-${l.id}`}
+                transform={`translate(${aimScreen.x} ${aimScreen.y})`}
+                opacity={opacity}
+                style={{ cursor: 'crosshair' }}
+                onPointerDown={(e) => beginLight(e, l, 'target', aimScreen, coneEnd)}
+                onPointerMove={handleMove}
+                onPointerUp={handleEnd}
+                onPointerCancel={handleEnd}
+              >
+                <circle r={TARGET_HANDLE + 4} fill="transparent" />
+                <rect
+                  x={-TARGET_HANDLE / 2}
+                  y={-TARGET_HANDLE / 2}
+                  width={TARGET_HANDLE}
+                  height={TARGET_HANDLE}
+                  transform="rotate(45)"
+                  fill={color}
+                  stroke={stroke}
+                  strokeWidth={1.5}
+                />
+              </g>,
             )
-          })}
-          <circle r={r} fill={color} stroke={stroke} strokeWidth={active ? 2.5 : 1.5} />
-        </g>,
-      )
+          }
+        }
+
+        // 矩形面光源 3D 线框矩形 + 法线目标点手柄
+        if (l.type === 'area') {
+          const hw = l.width * 0.5
+          const hh = l.height * 0.5
+          const c0 = add(add(l.position, l.right, -hw), l.up, -hh)
+          const c1 = add(add(l.position, l.right, hw), l.up, -hh)
+          const c2 = add(add(l.position, l.right, hw), l.up, hh)
+          const c3 = add(add(l.position, l.right, -hw), l.up, hh)
+          const aimLen = Math.min(Math.max(l.radius * 0.55, 0.45), Math.max(layout.reference * 0.6, 1.0))
+          const aimEnd = add(l.position, l.direction, aimLen)
+          guides.push(
+            <g key={`area-rect-${l.id}`} opacity={opacity * (active ? 0.95 : 0.6)} stroke={color} fill="none">
+              <path d={path3d(p, [c0, c1, c2, c3], true)} strokeWidth={active ? 2.2 : 1.5} />
+              <path d={path3d(p, [c0, c2])} strokeWidth={1} strokeOpacity={0.35} />
+              <path d={path3d(p, [c1, c3])} strokeWidth={1} strokeOpacity={0.35} />
+              <path d={path3d(p, [l.position, aimEnd])} strokeWidth={1.6} strokeDasharray="5 4" />
+            </g>,
+          )
+          const aimScreen = projectToScreen(p, aimEnd)
+          if (aimScreen) {
+            markers.push(
+              <g
+                key={`aim-${l.id}`}
+                transform={`translate(${aimScreen.x} ${aimScreen.y})`}
+                opacity={opacity}
+                style={{ cursor: 'crosshair' }}
+                onPointerDown={(e) => beginLight(e, l, 'target', aimScreen, aimEnd)}
+                onPointerMove={handleMove}
+                onPointerUp={handleEnd}
+                onPointerCancel={handleEnd}
+              >
+                <circle r={TARGET_HANDLE + 4} fill="transparent" />
+                <rect
+                  x={-TARGET_HANDLE / 2}
+                  y={-TARGET_HANDLE / 2}
+                  width={TARGET_HANDLE}
+                  height={TARGET_HANDLE}
+                  rx={1.5}
+                  fill={color}
+                  stroke={stroke}
+                  strokeWidth={1.5}
+                />
+              </g>,
+            )
+          }
+        }
+      } else if (active) {
+        const flat: Vec3 = [l.position[0], layout.target[1], l.position[2]]
+        guides.push(
+          <g key={`guide-${l.id}`} opacity={opacity * 0.72} stroke={color} fill="none">
+            <path d={path3d(p, circle3d(layout.target, layout.sunRadius), true)} strokeWidth={1.4} />
+            <path d={path3d(p, [l.position, flat])} strokeWidth={1.6} strokeDasharray="4 4" />
+            <path d={path3d(p, [layout.target, flat])} strokeWidth={1.2} strokeOpacity={0.65} />
+          </g>,
+        )
+      }
+
+      if (!at) continue
+
+      const dragMode = spec.capabilities.hasPosition ? 'position' : 'direction'
+      const common = {
+        opacity,
+        style: { cursor: 'move' } as const,
+        onPointerDown: (e: ReactPointerEvent<SVGElement>) => beginLight(e, l, dragMode, at, l.position),
+        onPointerMove: handleMove,
+        onPointerUp: handleEnd,
+        onPointerCancel: handleEnd,
+      }
+
+      if (spec.capabilities.hasPosition) {
+        markers.push(
+          <g key={`mk-${l.id}`} transform={`translate(${at.x} ${at.y})`} {...common}>
+            {active && <circle r={r + 10} fill="none" stroke="#fff" strokeOpacity={0.55} strokeDasharray="4 3" />}
+            <circle r={r + 5} fill={color} fillOpacity={0.28} />
+            {l.type === 'point' && (
+              <rect x={-4} y={r - 2} width={8} height={6} rx={1.5} fill="#8a8a8a" stroke={stroke} strokeWidth={1} />
+            )}
+            <circle r={r} fill={color} stroke={stroke} strokeWidth={active ? 2.5 : 1.5} />
+          </g>,
+        )
+      } else {
+        const toward = projectToScreen(p, add(l.position, l.direction, -0.22 * layout.sunRadius))
+        const v = toward && { x: toward.x - at.x, y: toward.y - at.y }
+        const len = v ? Math.hypot(v.x, v.y) : 0
+        const deg = v ? (Math.atan2(v.y, v.x) * 180) / Math.PI : 0
+        markers.push(
+          <g key={`mk-${l.id}`} transform={`translate(${at.x} ${at.y})`} {...common}>
+            {active && <circle r={r + 10} fill="none" stroke="#fff" strokeOpacity={0.55} strokeDasharray="4 3" />}
+            {len > 2 && (
+              <g transform={`rotate(${deg})`} stroke={stroke} strokeWidth={1}>
+                <line x1={r + 8} y1={0} x2={r + 30} y2={0} stroke={color} strokeWidth={3} strokeLinecap="round" />
+                <path d={`M ${r + 28} -6 L ${r + 40} 0 L ${r + 28} 6 Z`} fill={color} />
+              </g>
+            )}
+            {l.type === 'rim' ? (
+              <circle r={r + 5} fill="none" stroke={color} strokeWidth={2} strokeDasharray="4 3" />
+            ) : (
+              Array.from({ length: 8 }, (_, i) => {
+                const a = (i * Math.PI) / 4
+                return (
+                  <line
+                    key={i}
+                    x1={Math.cos(a) * (r + 2)}
+                    y1={Math.sin(a) * (r + 2)}
+                    x2={Math.cos(a) * (r + 7)}
+                    y2={Math.sin(a) * (r + 7)}
+                    stroke={color}
+                    strokeWidth={2}
+                    strokeLinecap="round"
+                  />
+                )
+              })
+            )}
+            <circle r={r} fill={color} stroke={stroke} strokeWidth={active ? 2.5 : 1.5} />
+          </g>,
+        )
+      }
     }
-  }
 
   return (
     <>

@@ -3,7 +3,15 @@ import { PSEUDO_SCALE } from '@/algo/camera'
 import { kelvinToRgb, nearestKelvin } from '@/algo/kelvin'
 import { oklabImage } from '@/algo/oklab'
 import type { Vec3 } from '@/algo/sh'
-import { DEFAULT_LIGHTING, newDirectionalLight, type Light } from '@/lighting/model'
+import {
+  DEFAULT_LIGHTING,
+  LIGHT_TYPE_TAG,
+  newAreaLight,
+  newDirectionalLight,
+  newRimLight,
+  newSpotLight,
+  type Light,
+} from '@/lighting/model'
 import type { DepthResult } from '@/depth/protocol'
 import { initialDoc, type DocState } from '@/state/store'
 import { DEFAULT_FUSION } from './model'
@@ -167,6 +175,19 @@ describe('fusion parameters', () => {
     const unlit = fusionParams({ ...base, lighting: DEFAULT_LIGHTING })
     expect(unlit.relight).toBe(0)
     expect(unlit.rim).toBe(0)
+
+    // 独立轮廓光不得参与 S_ref 归一化分母计算，加入极强轮廓光后正面曝光分母保持完全不变
+    const strongRim = newRimLight([0, 0.3, -0.95], 5.0)
+    const frontWithRim = fusionParams({ ...base, lighting: { ...DEFAULT_LIGHTING, lights: [light([0, 0, 1]), strongRim] } })
+    expect(frontWithRim.inverseReference[0]).toBeCloseTo(front.inverseReference[0], 6)
+    expect(frontWithRim.lights.map((l) => l.typeTag)).toEqual([LIGHT_TYPE_TAG.directional, LIGHT_TYPE_TAG.rim])
+
+    // 聚光灯与矩形面光源可正确打包并贡献正的 S_ref 照度
+    const spot = newSpotLight({ x: 400, y: 120, depth: 0.5 }, [0, -1, 0], 1.5, 2.5)
+    const area = newAreaLight({ x: 200, y: 300, depth: 0.5 }, [1, 0, 0], 1.5, 2.5)
+    const mixed = fusionParams({ ...base, lighting: { ...DEFAULT_LIGHTING, lights: [spot, area] } })
+    expect(mixed.relight).toBeGreaterThan(0)
+    expect(mixed.lights.map((l) => l.typeTag)).toEqual([LIGHT_TYPE_TAG.spot, LIGHT_TYPE_TAG.area])
   })
 })
 
@@ -227,5 +248,12 @@ describe('standing shadow', () => {
     const cut = { ...info, bbox: { ...info.bbox, y1: 1 }, cut: true }
     expect(shadowParams({ doc, background, info: cut, ambient })).toBeNull()
     expect(shadowParams({ doc: { ...doc, fusion: { ...doc.fusion, ground: { u: 0.5, v: 0.9 } } }, background, info: cut, ambient })).not.toBeNull()
+  })
+
+  it('ignores standalone rim lights when selecting the main shadow-casting light', () => {
+    const rim = newRimLight([0, 0.8, 0.6], 5.0)
+    const rimOnly = shadowParams({ doc: { ...doc, lighting: { ...DEFAULT_LIGHTING, lights: [rim] } }, background, info, ambient })!
+    expect(rimOnly.cast.strength).toBe(0)
+    expect(rimOnly.map).toBeNull()
   })
 })

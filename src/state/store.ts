@@ -34,12 +34,12 @@ import {
 import { MAX_FLARE_ELEMENTS, newFlareElement, newFlareId, type FlareElement, type FlareElementType } from '@/grade/flare'
 import { DEFAULT_POST, type PostDoc, type PostSection } from '@/grade/post'
 import { presetPost, type Preset } from '@/grade/preset'
-import { DEFAULT_LIGHTING, MAX_LIGHTS, type Light, type LightingDoc } from '@/lighting/model'
+import { DEFAULT_LIGHTING, MAX_LIGHTS, type Light, type LightingDoc, type LightPatch } from '@/lighting/model'
 import { DEFAULT_SCENE, type SceneSpatialDoc } from '@/spatial/camera'
 import type { AssetRef } from './assets'
 
 export interface DocState {
-  formatVersion: 2
+  formatVersion: 3
   background: AssetRef | null
   character: AssetRef | null
   /** 统一物理米制相机与姿态（无确认锁、无 1.6 m 假地板） */
@@ -58,7 +58,7 @@ export interface DocState {
 
 export function createInitialDoc(): DocState {
   return {
-    formatVersion: 2,
+    formatVersion: 3,
     background: null,
     character: null,
     scene: { ...DEFAULT_SCENE },
@@ -141,7 +141,7 @@ interface AppStore {
   setDepthStrokes: (strokes: DepthStroke[], record?: boolean) => void
   replaceLights: (lights: Light[], analyzedFor: string | null, record?: boolean) => void
   addLight: (light: Light) => void
-  updateLight: (id: string, patch: Partial<Light>, record?: boolean) => void
+  updateLight: (id: string, patch: LightPatch, record?: boolean) => void
   removeLight: (id: string) => void
   setAmbient: (ambient: number, record?: boolean) => void
   patchFusion: (patch: Partial<FusionDoc>, record?: boolean) => void
@@ -310,7 +310,7 @@ export const useApp = create<AppStore>((set, get) => ({
           ...s.doc,
           lighting: {
             ...s.doc.lighting,
-            lights: s.doc.lighting.lights.map((l) => (l.id === id ? { ...l, ...patch } : l)),
+            lights: s.doc.lighting.lights.map((l) => (l.id === id ? ({ ...l, ...patch } as Light) : l)),
           },
         },
         record,

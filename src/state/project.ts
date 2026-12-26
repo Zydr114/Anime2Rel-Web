@@ -24,7 +24,20 @@ import { DEPTH_BRUSH_MODES, EMPTY_DEPTH_EDIT, type DepthEditDoc, type DepthStrok
 import { BACKGROUND_RELIGHT_MODES, RELIGHT_STYLES, SHADOW_MODES } from '@/fusion/model'
 import { conformWarp } from '@/fusion/warp'
 import type { FocusTarget } from '@/focus/model'
-import { MAX_LIGHTS, type Light } from '@/lighting/model'
+import {
+  DEFAULT_AREA_HEIGHT,
+  DEFAULT_AREA_WIDTH,
+  DEFAULT_RIM_WIDTH,
+  DEFAULT_RIM_WRAP,
+  DEFAULT_SPOT_INNER,
+  DEFAULT_SPOT_OUTER,
+  MAX_LIGHT_DEPTH,
+  MAX_LIGHTS,
+  type Light,
+  type LightOrigin,
+  type LightPosition,
+} from '@/lighting/model'
+import { normalize } from '@/algo/camera'
 import { FOV_RANGE, PITCH_RANGE, ROLL_RANGE, type CalibrationMethod, type CalibrationOverlay, type CalibrationSegment, type FovSource, type ScaleRuler, type VanishingLines } from '@/spatial/camera'
 import { SCALE_FACTOR_RANGE } from '@/spatial/depthScale'
 import { clamp } from '@/algo/geometry'
@@ -33,7 +46,8 @@ import { createInitialDoc, type DocState } from './store'
 import type { WorkbenchPane } from './ui'
 
 export const MANIFEST_NAME = 'project.json'
-export const PROJECT_FORMAT_VERSION = 2
+export const PROJECT_FORMAT_VERSION = 3
+export const SUPPORTED_PROJECT_VERSIONS = [2, 3] as const
 
 export class ProjectError extends Error {}
 
@@ -65,6 +79,22 @@ export interface ProjectManifestV2 {
   doc: Omit<DocState, 'formatVersion' | 'background' | 'character'>
 }
 
+export interface ProjectManifestV3 {
+  formatVersion: 3
+  app: 'Anime2Rel'
+  savedAt: string
+  pane: WorkbenchPane
+  assets: ProjectAsset[]
+  slots: {
+    background: string | null
+    character: string | null
+  }
+  luts: ProjectLutMeta[]
+  doc: Omit<DocState, 'formatVersion' | 'background' | 'character'>
+}
+
+export type ProjectManifest = ProjectManifestV2 | ProjectManifestV3
+
 const VALID_PANES: readonly WorkbenchPane[] = ['scene', 'place', 'fusion', 'post', 'settings']
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -83,7 +113,7 @@ export function projectManifest(
   pane: WorkbenchPane,
   assets: { background: ProjectAsset | null; character: ProjectAsset | null },
   lut?: RegisteredLut | null,
-): ProjectManifestV2 {
+): ProjectManifestV3 {
   const list: ProjectAsset[] = []
   const seen = new Set<string>()
   for (const a of [assets.background, assets.character]) {
@@ -124,7 +154,7 @@ export function projectManifest(
   }
 }
 
-export function readManifest(text: string): ProjectManifestV2 {
+export function readManifest(text: string): ProjectManifest {
   let raw: unknown
   try {
     raw = JSON.parse(text)
@@ -132,16 +162,16 @@ export function readManifest(text: string): ProjectManifestV2 {
     throw new ProjectError('工程清单损坏，无法解析 JSON')
   }
   if (!isObj(raw)) throw new ProjectError('工程清单格式无效')
-  if (raw.formatVersion !== PROJECT_FORMAT_VERSION) {
+  if (raw.formatVersion !== 2 && raw.formatVersion !== 3) {
     if (raw.version === 1 || raw.formatVersion === 1) {
-      throw new ProjectError('此工程文件为旧版（v1）格式，与物理米制新版（v2）不兼容，请重新导入素材创建工程')
+      throw new ProjectError('此工程文件为旧版（v1）格式，与物理米制新版（v2/v3）不兼容，请重新导入素材创建工程')
     }
-    throw new ProjectError(`不支持的工程格式版本（期望 v${PROJECT_FORMAT_VERSION}）`)
+    throw new ProjectError(`不支持的工程格式版本（支持 v2 / v3）`)
   }
   if (!isObj(raw.slots) || !Array.isArray(raw.assets) || !isObj(raw.doc)) {
     throw new ProjectError('工程清单缺少必要字段')
   }
-  return raw as unknown as ProjectManifestV2
+  return raw as unknown as ProjectManifest
 }
 
 export function isV2ManifestText(text: string): boolean {
@@ -153,18 +183,18 @@ export function isV2ManifestText(text: string): boolean {
   }
 }
 
-export function manifestPane(manifest: ProjectManifestV2): WorkbenchPane {
+export function manifestPane(manifest: ProjectManifest): WorkbenchPane {
   return oneOf(manifest.pane, VALID_PANES, 'scene')
 }
 
-export function manifestAssets(manifest: ProjectManifestV2): ProjectAsset[] {
+export function manifestAssets(manifest: ProjectManifest): ProjectAsset[] {
   if (!Array.isArray(manifest.assets)) return []
   return manifest.assets
     .filter((a): a is ProjectAsset => isObj(a) && typeof a.key === 'string' && typeof a.name === 'string')
     .map((a) => ({ key: a.key, name: a.name, type: typeof a.type === 'string' ? a.type : '' }))
 }
 
-export function manifestSlots(manifest: ProjectManifestV2): { background: string | null; character: string | null } {
+export function manifestSlots(manifest: ProjectManifest): { background: string | null; character: string | null } {
   const s = manifest.slots
   return {
     background: typeof s?.background === 'string' ? s.background : null,
@@ -172,7 +202,7 @@ export function manifestSlots(manifest: ProjectManifestV2): { background: string
   }
 }
 
-export function manifestLuts(manifest: ProjectManifestV2): ProjectLutMeta[] {
+export function manifestLuts(manifest: ProjectManifest): ProjectLutMeta[] {
   if (!Array.isArray(manifest.luts)) return []
   return manifest.luts
     .filter(
@@ -358,42 +388,127 @@ function conformDepthEdit(raw: unknown): DepthEditDoc {
   return strokes.length ? { strokes } : EMPTY_DEPTH_EDIT
 }
 
-function conformLights(raw: unknown): Light[] {
-  if (!Array.isArray(raw)) return []
-  return raw
-    .filter(isObj)
-    .slice(0, MAX_LIGHTS)
-    .map((l, idx) => {
-      const pos = isObj(l.position) ? l.position : {}
-      const originRaw = isObj(l.origin) && Array.isArray(l.origin.sources) ? l.origin : null
-      return {
-        id: typeof l.id === 'string' ? l.id : `light-restored-${idx + 1}`,
-        type: l.type === 'point' ? 'point' : 'directional',
-        enabled: bool(l.enabled, true),
-        direction: vec3(l.direction, [-0.45, 0.64, 0.62]),
-        position: {
-          x: num(pos.x, 0),
-          y: num(pos.y, 0),
-          depth: num(pos.depth, 0.5, 0, 1e4),
-        },
-        color: vec3(l.color, [1, 1, 1]),
-        kelvin: typeof l.kelvin === 'number' && Number.isFinite(l.kelvin) ? l.kelvin : null,
-        intensity: num(l.intensity, 0.5, 0, 10),
-        softness: num(l.softness, 0.2, 0, 1),
-        radius: typeof l.radius === 'number' && Number.isFinite(l.radius) && l.radius > 0 ? l.radius : null,
-        origin: originRaw
-          ? {
-              sources: (originRaw.sources as unknown[]).filter((s): s is 'A' | 'B' | 'C' | 'D' => s === 'A' || s === 'B' || s === 'C' || s === 'D'),
-              confidence: num(originRaw.confidence, 0.5, 0, 1),
-            }
-          : null,
+function conformLightPosition(raw: unknown): LightPosition {
+  const pos = isObj(raw) ? raw : {}
+  return {
+    x: num(pos.x, 0),
+    y: num(pos.y, 0),
+    depth: num(pos.depth, 0.5, 0, MAX_LIGHT_DEPTH),
+  }
+}
+
+function conformLightRadius(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : null
+}
+
+function conformUnitVec3(raw: unknown, fallback: [number, number, number]): [number, number, number] {
+  const v = vec3(raw, fallback)
+  const len = Math.hypot(v[0], v[1], v[2])
+  return len > 1e-6 ? normalize(v) : normalize(fallback)
+}
+
+export interface ConformLightsResult {
+  lights: Light[]
+  warnings: string[]
+}
+
+export function conformLightsWithWarnings(raw: unknown): ConformLightsResult {
+  if (!Array.isArray(raw)) return { lights: [], warnings: [] }
+  const lights: Light[] = []
+  const warnings: string[] = []
+
+  for (const l of raw) {
+    if (lights.length >= MAX_LIGHTS) break
+    if (!isObj(l)) continue
+    const idx = lights.length
+    const id = typeof l.id === 'string' ? l.id : `light-restored-${idx + 1}`
+    const enabled = bool(l.enabled, true)
+    const color = vec3(l.color, [1, 1, 1])
+    const kelvin = typeof l.kelvin === 'number' && Number.isFinite(l.kelvin) ? l.kelvin : null
+    const intensity = num(l.intensity, 0.5, 0, 10)
+    const softness = num(l.softness, 0.2, 0, 1)
+    const originRaw = isObj(l.origin) && Array.isArray(l.origin.sources) ? l.origin : null
+    const origin: LightOrigin | null = originRaw
+      ? {
+          sources: (originRaw.sources as unknown[]).filter((s): s is 'A' | 'B' | 'C' | 'D' => s === 'A' || s === 'B' || s === 'C' || s === 'D'),
+          confidence: num(originRaw.confidence, 0.5, 0, 1),
+        }
+      : null
+    const base = { id, enabled, color, kelvin, intensity, softness, origin }
+
+    switch (l.type) {
+      case 'directional':
+        lights.push({
+          ...base,
+          type: 'directional',
+          direction: conformUnitVec3(l.direction, [-0.45, 0.64, 0.62]),
+        })
+        break
+      case 'point':
+        lights.push({
+          ...base,
+          type: 'point',
+          position: conformLightPosition(l.position),
+          radius: conformLightRadius(l.radius),
+        })
+        break
+      case 'spot': {
+        const innerAngle = num(l.innerAngle, DEFAULT_SPOT_INNER, 0.02, Math.PI / 2 - 0.02)
+        const outerAngle = num(l.outerAngle, Math.max(DEFAULT_SPOT_OUTER, innerAngle + 0.05), innerAngle + 0.01, Math.PI / 2)
+        lights.push({
+          ...base,
+          type: 'spot',
+          position: conformLightPosition(l.position),
+          direction: conformUnitVec3(l.direction, [0, -0.75, -0.66]),
+          radius: conformLightRadius(l.radius),
+          innerAngle,
+          outerAngle,
+        })
+        break
       }
-    })
+      case 'area':
+        lights.push({
+          ...base,
+          type: 'area',
+          position: conformLightPosition(l.position),
+          direction: conformUnitVec3(l.direction, [-0.35, -0.25, -0.9]),
+          up: conformUnitVec3(l.up, [0, 1, 0]),
+          width: num(l.width, DEFAULT_AREA_WIDTH, 0.05, 20),
+          height: num(l.height, DEFAULT_AREA_HEIGHT, 0.05, 20),
+          radius: conformLightRadius(l.radius),
+        })
+        break
+      case 'rim':
+        lights.push({
+          ...base,
+          type: 'rim',
+          direction: conformUnitVec3(l.direction, [0.4, 0.5, -0.76]),
+          width: num(l.width, DEFAULT_RIM_WIDTH, 0.25, 3),
+          wrap: num(l.wrap, DEFAULT_RIM_WRAP, 0, 1),
+          affectsBackground: false,
+        })
+        break
+      default: {
+        const unknownType = typeof l.type === 'string' ? l.type : String(l.type)
+        const msg = `检测到当前版本不支持的光源类型「${unknownType}」（ID: ${id}），已忽略该光源以避免错误渲染`
+        warnings.push(msg)
+        console.warn(`[Anime2Rel] ${msg}`)
+        break
+      }
+    }
+  }
+
+  return { lights, warnings }
+}
+
+export function conformLights(raw: unknown): Light[] {
+  return conformLightsWithWarnings(raw).lights
 }
 
 export function conformProject(
-  manifest: ProjectManifestV2,
+  manifest: ProjectManifest,
   refs: { background: AssetRef | null; character: AssetRef | null },
+  warnings?: string[],
 ): DocState {
   const d = createInitialDoc()
   const raw: Record<string, unknown> = isObj(manifest.doc) ? manifest.doc : {}
@@ -419,8 +534,13 @@ export function conformProject(
   const fog = isObj(at.fog) ? at.fog : {}
   const dust = isObj(at.dust) ? at.dust : {}
 
+  const lightsResult = conformLightsWithWarnings(li.lights)
+  if (warnings && lightsResult.warnings.length > 0) {
+    warnings.push(...lightsResult.warnings)
+  }
+
   return {
-    formatVersion: 2,
+    formatVersion: PROJECT_FORMAT_VERSION,
     background: refs.background,
     character: refs.character,
     scene: {
@@ -448,7 +568,7 @@ export function conformProject(
     charWarp: conformWarp(raw.charWarp),
     charDepthEdit: refs.character ? conformDepthEdit(raw.charDepthEdit) : EMPTY_DEPTH_EDIT,
     lighting: {
-      lights: conformLights(li.lights),
+      lights: lightsResult.lights,
       ambient: num(li.ambient, d.lighting.ambient, 0, 5),
       // 若工程已有保存的光源，关联到当前背景 ID，避免打开后立即被自动分析覆盖
       analyzedFor: li.analyzedFor && refs.background ? refs.background.id : null,

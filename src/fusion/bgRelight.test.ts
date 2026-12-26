@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { PSEUDO_SCALE } from '@/algo/camera'
 import type { LightCandidate } from '@/analysis/protocol'
-import { DEFAULT_LIGHTING, lightsFromCandidates, newDirectionalLight, newPointLight, type Light } from '@/lighting/model'
+import {
+  DEFAULT_LIGHTING,
+  isDirectionalLight,
+  LIGHT_TYPE_TAG,
+  lightsFromCandidates,
+  newAreaLight,
+  newDirectionalLight,
+  newPointLight,
+  newRimLight,
+  newSpotLight,
+  type Light,
+} from '@/lighting/model'
 import { backgroundRelightParams } from './bgRelight'
 import { DEFAULT_FUSION } from './model'
 import { fusionParams } from './params'
@@ -111,9 +122,11 @@ describe('backgroundRelightParams', () => {
     expect(dimmed.shadowLightIndices).toEqual([-1, -1, -1])
 
     // 旋转原图太阳方向：退掉旧方向并用新方向取代，且新方向进入屏幕空间阴影槽位
+    const sun0 = analyzed[0]
+    if (!isDirectionalLight(sun0)) throw new Error('expected directional')
     const rotated = backgroundRelightParams({
       backgroundRelight: { enabled: true, mode: 'replace', strength: 0.8, shadow: 0.6, specular: 0.3 },
-      lighting: { ...DEFAULT_LIGHTING, lights: [{ ...analyzed[0], direction: [-0.6, 0.5, 0.6244998] }], ambient: 1 },
+      lighting: { ...DEFAULT_LIGHTING, lights: [{ ...sun0, direction: [-0.6, 0.5, 0.6244998] }], ambient: 1 },
       fovDeg: 55,
       size,
       ambient,
@@ -145,7 +158,9 @@ describe('backgroundRelightParams', () => {
 
   it('in newOnly mode ignores edits to analyzed lights and relights only with newly added lights', () => {
     const analyzed = lightsFromCandidates([sunCandidate], size)
-    const tweakedAnalyzed: Light = { ...analyzed[0], direction: [-0.7, 0.4, 0.59160798], intensity: 1.4 }
+    const sun0 = analyzed[0]
+    if (!isDirectionalLight(sun0)) throw new Error('expected directional')
+    const tweakedAnalyzed: Light = { ...sun0, direction: [-0.7, 0.4, 0.59160798], intensity: 1.4 }
     const ambient = makeAmbient(0.45)
 
     // 仅微调分析光源、无手动新增光源时，newOnly 模式完全不改背景
@@ -176,9 +191,9 @@ describe('backgroundRelightParams', () => {
       depthScale: PSEUDO_SCALE,
     })
     expect(withNew.enabled).toBe(true)
-    expect(withNew.lights[0].type).toBe(1)
+    expect(withNew.lights[0].typeTag).toBe(LIGHT_TYPE_TAG.point)
     expect(withNew.lights[0].deltaWeight).toBe(1)
-    expect(withNew.lights[0].radius).toBeCloseTo(1.5, 6)
+    expect(withNew.lights[0].params[1]).toBeCloseTo(1.5, 6)
     expect(withNew.lights[1].deltaWeight).toBe(0)
     expect(withNew.baseLights).toHaveLength(1)
     expect(withNew.shadowLightIndices).toEqual([0, -1, -1])
@@ -219,13 +234,45 @@ describe('backgroundRelightParams', () => {
     expect(bg.enabled).toBe(true)
     expect(bg.lights).toHaveLength(4)
     expect(bg.lights[0].deltaWeight).toBe(0) // 未改动的分析太阳不参与增量阴影
-    expect(bg.lights[1].radius).toBeCloseTo(1.25, 6)
-    expect(ch.lights[1].radius).toBeCloseTo(1.25, 6)
-    expect(bg.lights[2].radius).toBeCloseTo(2.4, 6)
-    expect(ch.lights[2].radius).toBeCloseTo(2.4, 6)
-    expect(bg.lights[1].vector).toEqual(ch.lights[1].vector)
+    expect(bg.lights[1].params[1]).toBeCloseTo(1.25, 6)
+    expect(ch.lights[1].params[1]).toBeCloseTo(1.25, 6)
+    expect(bg.lights[2].params[1]).toBeCloseTo(2.4, 6)
+    expect(ch.lights[2].params[1]).toBeCloseTo(2.4, 6)
+    expect(bg.lights[1].position).toEqual(ch.lights[1].position)
     expect(bg.shadowLightIndices).not.toContain(0)
     expect(bg.shadowLightIndices.every((idx) => idx > 0)).toBe(true)
     expect(bg.specular).toBeGreaterThan(0)
+  })
+
+  it('supports spot and area lights on the background while excluding standalone rim lights', () => {
+    const rim = newRimLight([0.4, 0.5, -0.76], 2.0)
+    const rimOnly = backgroundRelightParams({
+      backgroundRelight: { enabled: true, mode: 'replace', strength: 0.8, shadow: 0.6, specular: 0.3 },
+      lighting: { ...DEFAULT_LIGHTING, lights: [rim], ambient: 1 },
+      fovDeg: 55,
+      size,
+      ambient: makeAmbient(0.4),
+      center,
+      depth: 0.5,
+      depthScale: PSEUDO_SCALE,
+    })
+    expect(rimOnly.enabled).toBe(false)
+    expect(rimOnly.lights).toHaveLength(0)
+
+    const spot = newSpotLight({ x: 500, y: 150, depth: 0.5 }, [0, -1, 0], 1.5, 2.5)
+    const area = newAreaLight({ x: 250, y: 350, depth: 0.5 }, [1, 0, 0], 1.2, 2.5)
+    const mixed = backgroundRelightParams({
+      backgroundRelight: { enabled: true, mode: 'replace', strength: 0.8, shadow: 0.6, specular: 0.3 },
+      lighting: { ...DEFAULT_LIGHTING, lights: [spot, area, rim], ambient: 1 },
+      fovDeg: 55,
+      size,
+      ambient: makeAmbient(0.4),
+      center,
+      depth: 0.5,
+      depthScale: PSEUDO_SCALE,
+    })
+    expect(mixed.enabled).toBe(true)
+    expect(mixed.lights).toHaveLength(2)
+    expect(mixed.lights.map((l) => l.typeTag)).toEqual([LIGHT_TYPE_TAG.spot, LIGHT_TYPE_TAG.area])
   })
 })

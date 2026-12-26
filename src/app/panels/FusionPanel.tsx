@@ -1,6 +1,6 @@
 /** 「融合」面板：自动光源分析、太阳/点光源精调、立绘与背景同步重光照、法线混合、色彩匹配、阴影接地与边缘质感。 */
 import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { fromAngles, inverseDepth, sceneDepth, toAngles } from '@/algo/camera'
+import { fromAngles, inverseDepth, normalize, sceneDepth, toAngles, unproject } from '@/algo/camera'
 import { hexToLinear, linearToHex } from '@/algo/color'
 import { clamp } from '@/algo/geometry'
 import { kelvinToRgb, nearestKelvin } from '@/algo/kelvin'
@@ -12,8 +12,17 @@ import { waterActive } from '@/focus/model'
 import type { BackgroundRelightMode, RelightStyle, ShadowMode } from '@/fusion/model'
 import { characterBox, characterDepth } from '@/fusion/placement'
 import { cutOff, surfaceState } from '@/fusion/shadow'
-import { lampPosition, MAX_LIGHT_DEPTH, MAX_LIGHTS, newDirectionalLight, newPointLight, pointLightRadius } from '@/lighting/model'
+import {
+  hasLightDirection,
+  hasLightPosition,
+  lampPosition,
+  MAX_LIGHT_DEPTH,
+  MAX_LIGHTS,
+  pointLightRadius,
+  type LightType,
+} from '@/lighting/model'
 import { computeBallPreview } from '@/lighting/preview'
+import { getLightSpec, LIGHT_TYPE_LIST } from '@/lighting/registry'
 import { sampleDepth } from '@/lighting/sampling'
 import { fromGround, toGround } from '@/spatial/camera'
 import { depthScaleFor, sceneRangeMeters } from '@/spatial/depthScale'
@@ -91,10 +100,11 @@ export function FusionPanel() {
 
   const lights = doc.lighting.lights
   const activeLight = lights.find((l) => l.id === selectedId) ?? lights[0] ?? null
+  const activeSpec = activeLight ? getLightSpec(activeLight.type) : null
   const activeColorHex = activeLight ? linearToHex(activeLight.color) : '#ffffff'
   const activeKelvin = activeLight ? (activeLight.kelvin ?? nearestKelvin(activeLight.color)) : 5600
   const activePointMeters =
-    activeLight?.type === 'point' ? sceneDepth(activeLight.position.depth, depthScale) : 1.5
+    activeLight && hasLightPosition(activeLight) ? sceneDepth(activeLight.position.depth, depthScale) : 1.5
   const info = characterInfo(doc)
   const ballPreview = useMemo(
     () => computeBallPreview(doc, analysis?.state === 'done' ? analysis.result : undefined, bgDepth, info?.bbox),
@@ -111,8 +121,9 @@ export function FusionPanel() {
     ? sceneDepth(characterDepth(doc, bgDepth, info?.bbox), depthScale)
     : Math.sqrt(sceneRange.min * sceneRange.max)
   const activePointRadiusMeters =
-    activeLight?.type === 'point' ? pointLightRadius(activeLight, fallbackRadiusMeters) : 2.0
-  const activeGroundDir = activeLight?.type === 'directional' ? toGround(doc.scene, activeLight.direction) : null
+    activeLight && hasLightPosition(activeLight) ? pointLightRadius(activeLight, fallbackRadiusMeters) : 2.0
+  const activeGroundDir =
+    activeLight && hasLightDirection(activeLight) ? toGround(doc.scene, activeLight.direction) : null
   const activeAngles = activeGroundDir ? toAngles(activeGroundDir) : null
   const activeBacklit = activeGroundDir ? activeGroundDir[2] < 0 : false
   const bgNoiseSigma = bgNoise ? ((bgNoise[0] + bgNoise[1] + bgNoise[2]) / 3) * 255 : null
@@ -123,19 +134,28 @@ export function FusionPanel() {
       : null
   const shadowSurface = doc.fusion.shadow.mode === 'surface' ? surfaceState(doc, bgDepth) : 'ok'
 
-  const handleAddDirectional = () => {
-    const l = newDirectionalLight(0.85)
-    addLight(l)
-    select(l.id)
-  }
-
-  const handleAddPoint = () => {
-    if (!doc.background) return
-    const pt = lampPosition(doc.character ? characterBox(doc, info?.bbox) : [], doc.background)
-    const depth = sampleDepth(getDepthResult(doc.background.id), pt, doc.background).depth
-    const zMeters = sceneDepth(depth, depthScale)
-    const defaultRadius = Number(clamp(zMeters * 0.45, 0.8, 5).toFixed(2))
-    const l = newPointLight({ x: pt.x, y: pt.y, depth }, 1.1, defaultRadius)
+  const handleAddLightType = (type: LightType) => {
+    const spec = getLightSpec(type)
+    if (spec.requiresBackground && !doc.background) return
+    if (spec.capabilities.hasPosition && doc.background) {
+      const pt = lampPosition(doc.character ? characterBox(doc, info?.bbox) : [], doc.background)
+      const depth = sampleDepth(getDepthResult(doc.background.id), pt, doc.background).depth
+      const zMeters = sceneDepth(depth, depthScale)
+      const defaultRadius = Number(clamp(zMeters * 0.45, 0.8, 5).toFixed(2))
+      const lightCam = unproject(pt, depth, doc.background, doc.scene.fovDeg, depthScale)
+      const targetDoc = doc.character
+        ? { x: doc.charTransform.x, y: doc.charTransform.y }
+        : { x: doc.background.width * 0.5, y: doc.background.height * 0.5 }
+      const targetDepth = doc.character ? characterDepth(doc, bgDepth, info?.bbox) : depth
+      const targetCam = unproject(targetDoc, targetDepth, doc.background, doc.scene.fovDeg, depthScale)
+      const rawAim: Vec3 = [targetCam[0] - lightCam[0], targetCam[1] - lightCam[1], targetCam[2] - lightCam[2]]
+      const aimDirection = Math.hypot(...rawAim) > 1e-4 ? normalize(rawAim) : undefined
+      const l = spec.createDefault({ position: { x: pt.x, y: pt.y, depth }, radius: defaultRadius, aimDirection })
+      addLight(l)
+      select(l.id)
+      return
+    }
+    const l = spec.createDefault()
     addLight(l)
     select(l.id)
   }
@@ -168,6 +188,7 @@ export function FusionPanel() {
                 }}
               >
                 <span className="w-2.5 h-2.5 rounded-full border border-white/40" style={{ background: hex }} />
+                <span className="text-[11px] opacity-75">{getLightSpec(l.type).icon}</span>
                 <span>{lightName(lights, l)}</span>
                 {l.origin && (
                   <span
@@ -182,13 +203,19 @@ export function FusionPanel() {
           })}
         </div>
 
-        <div className="flex gap-2">
-          <Button variant="tonal" size="sm" className="flex-1" isDisabled={lights.length >= MAX_LIGHTS} onPress={handleAddDirectional}>
-            + 太阳 / 方向光
-          </Button>
-          <Button variant="tonal" size="sm" className="flex-1" isDisabled={!doc.background || lights.length >= MAX_LIGHTS} onPress={handleAddPoint}>
-            + 点光源
-          </Button>
+        <div className="grid grid-cols-3 gap-1.5" data-testid="add-light-grid">
+          {LIGHT_TYPE_LIST.map((spec) => (
+            <Button
+              key={spec.type}
+              variant="tonal"
+              size="sm"
+              className="w-full"
+              isDisabled={(spec.requiresBackground && !doc.background) || lights.length >= MAX_LIGHTS}
+              onPress={() => handleAddLightType(spec.type)}
+            >
+              + {spec.label}
+            </Button>
+          ))}
         </div>
 
         <Button
@@ -222,14 +249,19 @@ export function FusionPanel() {
           />
         </div>
 
-        {activeLight && (
+        {activeLight && activeSpec && (
           <div className="pt-2 border-t space-y-3" style={{ borderColor: 'var(--outline-variant)' }}>
             <div className="space-y-2.5">
               <SwitchRow
-                label={activeLight.type === 'directional' ? '启用方向光' : '启用点光源'}
+                label={`启用${activeSpec.fullLabel}`}
                 checked={activeLight.enabled}
                 onChange={(enabled) => updateLight(activeLight.id, { enabled })}
               />
+              {activeLight.type === 'rim' && (
+                <p className="text-[11.5px] m-0 leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
+                  独立轮廓光仅作用于立绘边缘轮廓与后期轮廓光束，不改变立绘正面漫反射与背景曝光。
+                </p>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <label className="text-[13px] flex items-center gap-2 cursor-pointer" style={{ color: 'var(--on-surface-variant)' }}>
@@ -264,10 +296,10 @@ export function FusionPanel() {
               )}
             </div>
 
-            {activeLight.type === 'directional' && activeAngles && activeGroundDir && (
+            {hasLightDirection(activeLight) && activeAngles && activeGroundDir && (
               <div className="space-y-2.5">
                 <SliderField
-                  label="方位角（相对地面）"
+                  label={activeSpec.capabilities.hasTarget ? '照射方位角（相对地面）' : '方位角（相对地面）'}
                   value={activeAngles.azimuth * DEG}
                   min={-180}
                   max={180}
@@ -282,12 +314,12 @@ export function FusionPanel() {
                   }}
                 />
                 <SliderField
-                  label="仰角（相对地面）"
+                  label={activeSpec.capabilities.hasTarget ? '照射俯仰角（相对地面）' : '仰角（相对地面）'}
                   value={activeAngles.elevation * DEG}
                   min={-90}
                   max={90}
                   step={1}
-                  defaultValue={35}
+                  defaultValue={activeSpec.capabilities.hasTarget ? -30 : 35}
                   format={(v) => `${Math.round(v)}°`}
                   onChange={(deg) => {
                     if (Math.hypot(activeGroundDir[0], activeGroundDir[2]) > 1e-4) {
@@ -298,18 +330,20 @@ export function FusionPanel() {
                     })
                   }}
                 />
-                <SwitchRow
-                  label="背光方向"
-                  description="在地面水平面内翻转至人物后方，适合逆光轮廓光"
-                  checked={activeBacklit}
-                  onChange={(checked) => {
-                    if (checked !== activeBacklit) {
-                      updateLight(activeLight.id, {
-                        direction: fromGround(doc.scene, [activeGroundDir[0], activeGroundDir[1], -activeGroundDir[2]]),
-                      })
-                    }
-                  }}
-                />
+                {!activeSpec.capabilities.hasTarget && (
+                  <SwitchRow
+                    label="背光方向"
+                    description="在地面水平面内翻转至人物后方，适合逆光轮廓光"
+                    checked={activeBacklit}
+                    onChange={(checked) => {
+                      if (checked !== activeBacklit) {
+                        updateLight(activeLight.id, {
+                          direction: fromGround(doc.scene, [activeGroundDir[0], activeGroundDir[1], -activeGroundDir[2]]),
+                        })
+                      }
+                    }}
+                  />
+                )}
               </div>
             )}
 
@@ -324,7 +358,7 @@ export function FusionPanel() {
               onChange={(kelvin) => updateLight(activeLight.id, { color: kelvinToRgb(kelvin), kelvin })}
             />
 
-            {activeLight.type === 'point' && (
+            {hasLightPosition(activeLight) && (
               <div className="space-y-2">
                 {doc.background && (
                   <>
@@ -397,6 +431,89 @@ export function FusionPanel() {
                   defaultValue={Number(clamp(fallbackRadiusMeters * 0.45, 0.8, 5).toFixed(2))}
                   format={(v) => `${v.toFixed(2)} m`}
                   onChange={(radius) => updateLight(activeLight.id, { radius: Number(radius.toFixed(2)) })}
+                />
+              </div>
+            )}
+
+            {activeLight.type === 'spot' && (
+              <div className="space-y-2">
+                <SliderField
+                  label="内锥角"
+                  value={activeLight.innerAngle * DEG}
+                  min={2}
+                  max={80}
+                  step={1}
+                  defaultValue={20}
+                  format={(v) => `${Math.round(v)}°`}
+                  onChange={(deg) => {
+                    const inner = deg * RAD
+                    const outer = Math.max(activeLight.outerAngle, inner + 2 * RAD)
+                    updateLight(activeLight.id, { innerAngle: inner, outerAngle: outer })
+                  }}
+                />
+                <SliderField
+                  label="外锥角"
+                  value={activeLight.outerAngle * DEG}
+                  min={5}
+                  max={88}
+                  step={1}
+                  defaultValue={40}
+                  format={(v) => `${Math.round(v)}°`}
+                  onChange={(deg) => {
+                    const outer = deg * RAD
+                    const inner = Math.min(activeLight.innerAngle, outer - 2 * RAD)
+                    updateLight(activeLight.id, { innerAngle: Math.max(2 * RAD, inner), outerAngle: outer })
+                  }}
+                />
+              </div>
+            )}
+
+            {activeLight.type === 'area' && (
+              <div className="space-y-2">
+                <SliderField
+                  label="发光面宽度（米）"
+                  value={activeLight.width}
+                  min={0.1}
+                  max={6}
+                  step={0.05}
+                  defaultValue={1.2}
+                  format={(v) => `${v.toFixed(2)} m`}
+                  onChange={(width) => updateLight(activeLight.id, { width: Number(width.toFixed(2)) })}
+                />
+                <SliderField
+                  label="发光面高度（米）"
+                  value={activeLight.height}
+                  min={0.1}
+                  max={6}
+                  step={0.05}
+                  defaultValue={0.8}
+                  format={(v) => `${v.toFixed(2)} m`}
+                  onChange={(height) => updateLight(activeLight.id, { height: Number(height.toFixed(2)) })}
+                />
+              </div>
+            )}
+
+            {activeLight.type === 'rim' && (
+              <div className="space-y-2">
+                <SliderField
+                  label="轮廓宽度倍率"
+                  value={activeLight.width}
+                  min={0.25}
+                  max={3}
+                  step={0.05}
+                  defaultValue={1}
+                  format={(v) => `${v.toFixed(2)}×`}
+                  onChange={(width) => updateLight(activeLight.id, { width: Number(width.toFixed(2)) })}
+                />
+                <SliderField
+                  label="边缘包裹范围"
+                  value={activeLight.wrap}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  defaultValue={0.45}
+                  format={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(wrap) => updateLight(activeLight.id, { wrap })}
                 />
               </div>
             )}

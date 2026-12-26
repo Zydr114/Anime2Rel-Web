@@ -372,8 +372,8 @@ export class Scene3D {
       colors.needsUpdate = true
     }
 
-    // 点光源衰减范围光球
-    const lamps = layout.lights.filter((l) => l.type === 'point')
+    // 空间光源（点光源 / 聚光灯 / 矩形面光源）衰减范围光球
+    const lamps = layout.lights.filter((l) => l.type === 'point' || l.type === 'spot' || l.type === 'area')
     while (this.bubbles.length < lamps.length) {
       const b = new Bubble(this.bubbleGeometry)
       this.bubbles.push(b)

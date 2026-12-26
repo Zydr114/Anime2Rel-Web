@@ -9,9 +9,13 @@ const corners = occupancyCorners([300, 200, 700, 700], size, focal, 4.8, 5.4)
 const inside = (uvs: number) => uvs >= 0 && uvs <= 1
 
 describe('shadow map', () => {
-  it('covers every corner of the occupied box for a sun and a lamp', () => {
-    const sun = shadowMapParams({ point: false, vector: [0.5, 0.6, -0.62] }, corners)!
-    const lamp = shadowMapParams({ point: true, vector: [3, 2, -2] }, corners)!
+  it('covers every corner of the occupied box for ortho and perspective projections', () => {
+    const sun = shadowMapParams({ projection: 'ortho', vector: [0.5, 0.6, -0.62] }, corners)!
+    const lamp = shadowMapParams({ projection: 'perspective', vector: [3, 2, -2] }, corners)!
+    expect(sun.projection).toBe('ortho')
+    expect(sun.coneCos).toBe(-1)
+    expect(lamp.projection).toBe('perspective')
+    expect(lamp.coneCos).toBe(-1)
     for (const p of [sun, lamp])
       for (const c of corners) {
         const [u, v, s] = lightUV(p, c)
@@ -19,10 +23,22 @@ describe('shadow map', () => {
       }
   })
 
+  it('aligns perspective shadow map along spotlight cone axis and stores coneCos', () => {
+    const spotDir: Vec3 = [-0.5, -0.4, -0.768]
+    const outerAngle = (38 * Math.PI) / 180
+    const spot = shadowMapParams({ projection: 'perspective', vector: [2, 2, -1.5], direction: spotDir, outerAngle }, corners)!
+    expect(spot.projection).toBe('perspective')
+    expect(spot.coneCos).toBeCloseTo(Math.cos(outerAngle), 6)
+    for (const c of corners) {
+      const [u, v, s] = lightUV(spot, c)
+      expect(inside(u) && inside(v) && inside(s)).toBe(true)
+    }
+  })
+
   it('maps texel rays back onto their own texel', () => {
     for (const light of [
-      { point: false, vector: [0, 0.7, 0.71] as Vec3 },
-      { point: true, vector: [-2, 3, -1] as Vec3 },
+      { projection: 'ortho' as const, vector: [0, 0.7, 0.71] as Vec3 },
+      { projection: 'perspective' as const, vector: [-2, 3, -1] as Vec3 },
     ]) {
       const p = shadowMapParams(light, corners)!
       const { origin, dir } = texelRay(p, 0.3, 0.6)
@@ -40,8 +56,8 @@ describe('shadow map', () => {
 
   it('sees a camera-facing slab edge-on under side light', () => {
     // 正面来光时，贴图平面上的范围是人物的宽和高；侧光时宽度只剩厚度
-    const front = shadowMapParams({ point: false, vector: [0, 0, 1] }, occupancyCorners([480, 200, 520, 700], size, focal, 5, 5.3))!
-    const side = shadowMapParams({ point: false, vector: [1, 0, 0] }, occupancyCorners([480, 200, 520, 700], size, focal, 5, 5.3))!
+    const front = shadowMapParams({ projection: 'ortho', vector: [0, 0, 1] }, occupancyCorners([480, 200, 520, 700], size, focal, 5, 5.3))!
+    const side = shadowMapParams({ projection: 'ortho', vector: [1, 0, 0] }, occupancyCorners([480, 200, 520, 700], size, focal, 5, 5.3))!
     const width = (p: NonNullable<typeof front>, c: Vec3[]) => {
       const us = c.map((x) => lightUV(p, x)[0] * p.rect[2])
       return Math.max(...us) - Math.min(...us)
@@ -66,12 +82,12 @@ describe('shadow map', () => {
     })
   })
 
-  it('refuses a lamp inside the occupied box', () => {
-    expect(shadowMapParams({ point: true, vector: [0, 0, -5] }, corners)).toBeNull()
+  it('refuses a perspective light inside the occupied box', () => {
+    expect(shadowMapParams({ projection: 'perspective', vector: [0, 0, -5] }, corners)).toBeNull()
   })
 
   it('widens the penumbra with the distance to the blocker', () => {
-    const p = shadowMapParams({ point: false, vector: [0.3, 0.8, 0.5] }, corners)!
+    const p = shadowMapParams({ projection: 'ortho', vector: [0.3, 0.8, 0.5] }, corners)!
     expect(penumbraRadius(p, 5, 5, 0.1)).toBe(0)
     expect(penumbraRadius(p, 6, 5, 0.1)).toBeGreaterThan(penumbraRadius(p, 5.5, 5, 0.1))
     expect(penumbraRadius(p, 4, 5, 0.1)).toBe(0)

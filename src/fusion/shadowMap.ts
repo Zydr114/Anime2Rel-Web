@@ -1,19 +1,21 @@
 /**
  * 投影的阴影贴图（docs/Plan.md M8.8d）：从主光源的视角记录立绘占据的体积，GPU 实现见 src/engine/shadowMap.ts。
  *
- * 立绘的占据：画面上 alpha > 0.5 处的正面，向后（水平、背离相机）延伸身体厚度。正面是立绘起伏换算到米的结果，
- * 与 3D 视图一致：z正面 = z平面 − (r − r基准) × 立绘厚度 × H。身体厚度从地面向上逐渐增加，到膝盖高度达到设定值。
- * 方向光用沿光线方向的正交投影，灯用从灯的位置出发的透视投影；贴图只覆盖占据体积的包围盒，与影子的长短无关。
- * 光源空间坐标 (a, b, s)：a、b 为贴图平面上的位置（方向光为米，灯为相对 forward 的正切），s 为沿光线到光源一侧的距离（米）。
+ * 投影模式枚举化为 projection: 'ortho' | 'perspective'：
+ * - 方向光用沿光线方向的正交投影（'ortho'）；
+ * - 点光源、聚光灯与矩形面光源用从光源位置出发的透视投影（'perspective'）；
+ * - 聚光灯支持沿光锥轴构建透视阴影贴图并按外锥角余弦 coneCos 裁剪。
  */
 import type { Point, Size } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
 
+export type ShadowProjection = 'ortho' | 'perspective'
+
 export interface ShadowMapParams {
-  point: boolean
-  /** 方向光：光线的传播方向（背离光源）；灯：灯的相机空间位置 */
+  projection: ShadowProjection
+  /** 正交投影：光线的传播方向（背离光源）；透视投影：光源的相机空间位置 */
   light: Vec3
-  /** 贴图平面的两个轴与光源的朝向（方向光为传播方向，灯为指向占据体积中心的方向），两两正交 */
+  /** 贴图平面的两个轴与光源的朝向，两两正交 */
   e1: Vec3
   e2: Vec3
   forward: Vec3
@@ -24,6 +26,18 @@ export interface ShadowMapParams {
   /** 步进只在占据体积的包围盒内进行（相机空间） */
   boxMin: Vec3
   boxMax: Vec3
+  /** 聚光灯外锥角余弦；非聚光灯为 -1（不裁剪） */
+  coneCos: number
+}
+
+export interface ShadowMapLightInput {
+  projection: ShadowProjection
+  /** 正交投影为指向光源的单位向量；透视投影为光源相机空间位置 */
+  vector: Vec3
+  /** 聚光灯照射方向（可选，单位向量，从灯指向受照目标） */
+  direction?: Vec3
+  /** 聚光灯外锥角（弧度，可选） */
+  outerAngle?: number
 }
 
 /** 贴图四周多留的比例：半影的模糊不会在边界处截断 */
@@ -84,11 +98,11 @@ function basis(forward: Vec3): [Vec3, Vec3] {
   return [e1, cross(forward, e1)]
 }
 
-type Frame = Pick<ShadowMapParams, 'point' | 'light' | 'e1' | 'e2' | 'forward'>
+type Frame = Pick<ShadowMapParams, 'projection' | 'light' | 'e1' | 'e2' | 'forward' | 'coneCos'>
 
 /** 相机空间的点 → 光源空间 (a, b, s) */
 function toLight(f: Frame, x: Vec3): Vec3 {
-  if (!f.point) return [dot(x, f.e1), dot(x, f.e2), dot(x, f.forward)]
+  if (f.projection === 'ortho') return [dot(x, f.e1), dot(x, f.e2), dot(x, f.forward)]
   const y = sub(x, f.light)
   const depth = Math.max(dot(y, f.forward), 1e-6)
   return [dot(y, f.e1) / depth, dot(y, f.e2) / depth, Math.hypot(...y)]
@@ -96,22 +110,37 @@ function toLight(f: Frame, x: Vec3): Vec3 {
 
 /**
  * 主光源的阴影贴图参数。
- * @param light 方向光为指向光源的单位向量，灯为灯的相机空间位置
+ * @param light 投影模式与光源位置/方向（聚光灯可附带锥轴 direction 与外锥角 outerAngle）
  * @param corners 占据体积的角（occupancyCorners）
- * @returns 灯位于占据体积旁边或之中时为 null
+ * @returns 光源位于占据体积旁边或之中时为 null
  */
-export function shadowMapParams(light: { point: boolean; vector: Vec3 }, corners: readonly Vec3[]): ShadowMapParams | null {
+export function shadowMapParams(light: ShadowMapLightInput, corners: readonly Vec3[]): ShadowMapParams | null {
   let frame: Frame
-  if (light.point) {
-    const center = corners.reduce<Vec3>((acc, c) => [acc[0] + c[0] / corners.length, acc[1] + c[1] / corners.length, acc[2] + c[2] / corners.length], [0, 0, 0])
-    const forward = unit(sub(center, light.vector))
+  if (light.projection === 'perspective') {
+    const center = corners.reduce<Vec3>(
+      (acc, c) => [acc[0] + c[0] / corners.length, acc[1] + c[1] / corners.length, acc[2] + c[2] / corners.length],
+      [0, 0, 0],
+    )
+    const toCenter = unit(sub(center, light.vector))
+    // 聚光灯优先沿光锥轴投影（若占据体积完全位于锥轴前方），否则回退至指向体积中心
+    let forward = toCenter
+    let coneCos = -1
+    if (light.direction) {
+      const spotAxis = unit(light.direction)
+      if (corners.every((c) => dot(sub(c, light.vector), spotAxis) >= MAX_OFF_AXIS * Math.hypot(...sub(c, light.vector)))) {
+        forward = spotAxis
+      }
+      if (light.outerAngle != null && Number.isFinite(light.outerAngle)) {
+        coneCos = Math.cos(Math.min(Math.max(light.outerAngle, 0.02), Math.PI / 2))
+      }
+    }
     if (corners.some((c) => dot(sub(c, light.vector), forward) < MAX_OFF_AXIS * Math.hypot(...sub(c, light.vector)))) return null
     const [e1, e2] = basis(forward)
-    frame = { point: true, light: light.vector, e1, e2, forward }
+    frame = { projection: 'perspective', light: light.vector, e1, e2, forward, coneCos }
   } else {
     const forward = unit([-light.vector[0], -light.vector[1], -light.vector[2]])
     const [e1, e2] = basis(forward)
-    frame = { point: false, light: forward, e1, e2, forward }
+    frame = { projection: 'ortho', light: forward, e1, e2, forward, coneCos: -1 }
   }
   const coords = corners.map((c) => toLight(frame, c))
   const span = (k: number): [number, number] => {
@@ -136,12 +165,12 @@ export function lightUV(p: ShadowMapParams, x: Vec3): Vec3 {
   return [(a - p.rect[0]) / p.rect[2], (b - p.rect[1]) / p.rect[3], (s - p.range[0]) / p.range[1]]
 }
 
-/** 贴图坐标处的光线：起点与单位方向，沿光线的参数 t 就是 s（方向光的起点在 s = 0 的平面上）；与着色器一致 */
+/** 贴图坐标处的光线：起点与单位方向，沿光线的参数 t 就是 s（正交投影的起点在 s = 0 的平面上）；与着色器一致 */
 export function texelRay(p: ShadowMapParams, u: number, v: number): { origin: Vec3; dir: Vec3 } {
   const a = p.rect[0] + u * p.rect[2]
   const b = p.rect[1] + v * p.rect[3]
   const lateral: Vec3 = [p.e1[0] * a + p.e2[0] * b, p.e1[1] * a + p.e2[1] * b, p.e1[2] * a + p.e2[2] * b]
-  if (!p.point) return { origin: lateral, dir: p.forward }
+  if (p.projection === 'ortho') return { origin: lateral, dir: p.forward }
   return { origin: p.light, dir: unit([p.forward[0] + lateral[0], p.forward[1] + lateral[1], p.forward[2] + lateral[2]]) }
 }
 
@@ -161,9 +190,9 @@ export function boxSegment(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3): [numb
 
 /**
  * 半影：遮挡点与受影点沿光线的距离换算为贴图上的模糊半径（贴图坐标的比例）。
- * k 为单位距离的模糊量（与平面方式的柔和度换算相同）；灯的贴图坐标是正切，按受影点到灯的距离换算。
+ * k 为单位距离的模糊量（与平面方式的柔和度换算相同）；透视投影的贴图坐标是正切，按受影点到光源的距离换算。
  */
 export function penumbraRadius(p: ShadowMapParams, receiver: number, blocker: number, k: number): number {
   const gap = Math.max(receiver - blocker, 0) * k
-  return (p.point ? gap / Math.max(receiver, 1e-6) : gap) / p.rect[2]
+  return (p.projection === 'perspective' ? gap / Math.max(receiver, 1e-6) : gap) / p.rect[2]
 }

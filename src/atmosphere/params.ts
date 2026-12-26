@@ -7,7 +7,7 @@ import type { Point, Size } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
 import { hexToLinear } from '@/algo/color'
 import { cameraFocal, cameraUp, type SceneSpatialDoc } from '@/spatial/camera'
-import type { Light } from '@/lighting/model'
+import { hasLightPosition, type Light } from '@/lighting/model'
 import { circleOfConfusion } from '@/focus/dof'
 import type { FocusDoc } from '@/focus/model'
 import type { DustParams as DustDoc, FogParams as FogDoc } from './model'
@@ -76,10 +76,10 @@ export function atmosphereView(
     focal: cameraFocal(scene, size),
     docLong: Math.max(size.width, size.height),
     lights: lights
-      .filter((l) => l.enabled && l.intensity > 0)
+      .filter((l) => l.enabled && l.intensity > 0 && l.type !== 'rim')
       .map((l) => ({
         type: l.type,
-        vector: l.type === 'directional' ? l.direction : unproject(l.position, l.position.depth, size, scene.fovDeg, scale),
+        vector: hasLightPosition(l) ? unproject(l.position, l.position.depth, size, scene.fovDeg, scale) : l.direction,
         color: l.color.map((c) => c * l.intensity) as Vec3,
       })),
   }

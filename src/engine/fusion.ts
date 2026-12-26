@@ -9,6 +9,7 @@ import { RIM_WIDTH } from '@/fusion/normals'
 import { FUSION_LIGHTS, type FusionParams } from '@/fusion/params'
 import type { ShadowParams } from '@/fusion/shadow'
 import { evalSh, fromOklab, sampleAt, srgbDecode, srgbEncode, toOklab, type FloatNode, type TextureNode, type TileMapping, type Vec3Node, type Vec4Node } from './nodes'
+import { applyTaggedLightUniforms, createTaggedLightUniforms, evalTaggedLight } from './lightEval'
 import { shadowLookup, type ShadowMapUniforms } from './shadowMap'
 
 type Vec2Node = THREE.Node<'vec2'>
@@ -95,17 +96,12 @@ export function createFusionNode(input: FusionNodeInput) {
     celSoftness: uniform(0.05),
     inverseReference: uniform(new THREE.Vector3(1, 1, 1)),
     sh: Array.from({ length: 9 }, v3),
-    lights: Array.from({ length: FUSION_LIGHTS }, () => ({
-      type: uniform(0),
-      vector: uniform(new THREE.Vector3(0, 0, 1)),
-      color: v3(),
-      softness: uniform(0),
-      radius: uniform(1),
-    })),
+    lights: Array.from({ length: FUSION_LIGHTS }, createTaggedLightUniforms),
     planeK: uniform(0),
     planeDepth: uniform(1),
     referenceDistance: uniform(1),
     rim: uniform(0),
+    standaloneRim: uniform(1),
     specular: uniform(0),
     mid: uniform(0.2),
     /** 离地遮蔽与地面反光（M8.8d）：接地点与地面法线（相机空间），范围为米 */
@@ -182,7 +178,7 @@ export function createFusionNode(input: FusionNodeInput) {
   const mu = input.self.uniforms
   const zFront = mu.planeZ.sub(input.self.relief.sub(mu.reference).mul(mu.relief))
   const front = vec3(p.x.sub(docSize.x.mul(0.5)), docSize.y.mul(0.5).sub(p.y), mu.focal.negate()).mul(zFront.div(mu.focal))
-  const toMain = select(mu.point.greaterThan(0.5), normalize(mu.light.sub(front)), mu.forward.negate())
+  const toMain = select(mu.projection.greaterThan(0.5), normalize(mu.light.sub(front)), mu.forward.negate())
   const offset = mu.height.mul(float(SELF_OFFSET[1]).mul(float(1).sub(saturate(dot(N, toMain)))).add(SELF_OFFSET[0]))
   const receiver = front.add(normalize(front).mul(offset.negate()))
   const unblocked = select(mu.self.greaterThan(0), float(1).sub(shadowLookup(mu, input.self.map, receiver, mu.height.mul(SELF_BIAS)).mul(mu.self)), float(1))
@@ -193,28 +189,29 @@ export function createFusionNode(input: FusionNodeInput) {
   const bounce = u.bounceColor.mul(u.bounce.mul(down).mul(float(1).sub(smoothstep(0, u.bounceRange, h))))
   let irradiance: Vec3Node = max(evalSh(u.sh, N), vec3(0)).mul(occlusion).add(bounce)
   let rimLight: Vec3Node = vec3(0)
+  let standaloneRimLight: Vec3Node = vec3(0)
   let specLight: Vec3Node = vec3(0)
   u.lights.forEach((l, i) => {
-    const toLight = l.vector.sub(P)
-    const dist = length(toLight)
-    const point = l.type
-    const dir = normalize(mix(l.vector, toLight.div(max(dist, 1e-6)), point))
-    const r = dist.div(max(l.radius, 1e-4))
+    const ev = evalTaggedLight(l, P, N, V)
+    const softness = l.params.x
     const shadowed = select(abs(mu.lightIndex.sub(i)).lessThan(0.5), unblocked, float(1))
-    const color = l.color.mul(mix(1, float(1).div(r.mul(r).add(1)), point)).mul(shadowed)
-    const x = dot(N, dir)
-    const wrap = max(x.add(l.softness).div(l.softness.add(1)), 0)
+    const color = l.color.mul(ev.atten).mul(shadowed)
+    const x = dot(N, ev.dir)
+    const wrap = max(x.add(softness).div(softness.add(1)), 0)
     const soft = x.add(1).mul(0.5).pow(2)
     const cel = smoothstep(u.celThreshold.sub(u.celSoftness), u.celThreshold.add(u.celSoftness), x)
     irradiance = irradiance.add(color.mul(select(u.style.equal(1), soft, select(u.style.equal(2), cel, wrap))))
-    // 轮廓光：朝向光源一侧的边缘；光源在人物后方时整圈都有，按透视视线夹角计算逆光程度
-    const lxy = dir.xy.div(max(length(dir.xy), 1e-4))
-    const viewDot = dot(dir, V)
+    // 常规光源的轮廓光：朝向光源一侧的边缘；光源在人物后方时整圈都有，按透视视线夹角计算逆光程度
+    const lxy = ev.dir.xy.div(max(length(ev.dir.xy), 1e-4))
+    const viewDot = dot(ev.dir, V)
     const side = mix(saturate(dot(nxy, lxy)), 1, saturate(viewDot.negate()))
     rimLight = rimLight.add(color.mul(side).mul(saturate(viewDot.mul(-0.7).add(0.3))))
+    // 独立轮廓光（typeTag === 4）：绕过漫反射 irradiance 与高光，直通轮廓光通道并按 width / wrap 控制
+    const rimSide = mix(saturate(dot(nxy, lxy)), 1, saturate(l.params.w))
+    standaloneRimLight = standaloneRimLight.add(l.color.mul(rimSide).mul(l.params.z).mul(ev.isRim))
     // 高光：按透视视线与光源软硬度调整粗糙度并能量归一化，背向光源处平滑截断避免漏光
-    const hVec = normalize(dir.add(V))
-    const shininess = mix(48, 12, l.softness)
+    const hVec = normalize(ev.specDir.add(V))
+    const shininess = mix(48, 12, softness)
     const specNorm = shininess.add(8).div(48)
     const frontFacing = smoothstep(0, 0.15, x)
     specLight = specLight.add(color.mul(pow(max(dot(N, hVec), 0), shininess)).mul(specNorm).mul(frontFacing))
@@ -249,8 +246,9 @@ export function createFusionNode(input: FusionNodeInput) {
   // 轮廓光同时看法线和剪影：合成法线在轮廓处不一定贴近像平面
   const ratio = irradiance.mul(u.inverseReference).clamp(0, 4)
   const fresnel = max(pow(float(1).sub(saturate(dot(N, V))), 2), rimEdge)
-  // 亮度以立绘中间调为基准（约为中间调的 2 倍），一半取立绘本身的颜色
-  const rimRaw = rimLight.mul(fresnel.mul(u.rim).mul(lineMask).mul(outer)).mul(mix(vec3(u.mid), matched, 0.5).mul(2))
+  // 亮度以立绘中间调为基准（约为中间调的 2 倍），一半取立绘本身的颜色；独立轮廓光直通同一线稿保护与软限幅管道
+  const rimCombined = rimLight.mul(u.rim).add(standaloneRimLight.mul(u.standaloneRim))
+  const rimRaw = rimCombined.mul(fresnel.mul(lineMask).mul(outer)).mul(mix(vec3(u.mid), matched, 0.5).mul(2))
   // 亮度软限制在立绘本身亮度（不低于中间调）的 3 倍以内：逆光很强时不会饱和成一圈白边，一般强度下不变
   const rimY = dot(rimRaw, LUMA)
   const knee = max(dot(matched, LUMA), u.mid).mul(1.5)
@@ -301,17 +299,13 @@ export function applyFusionParams(u: FusionUniforms, params: FusionParams): void
   u.inverseReference.value.set(...params.inverseReference)
   u.sh.forEach((node, k) => node.value.set(params.ambient[k * 3], params.ambient[k * 3 + 1], params.ambient[k * 3 + 2]))
   u.lights.forEach((node, i) => {
-    const l = params.lights[i]
-    node.type.value = l?.type ?? 0
-    node.vector.value.set(...(l?.vector ?? [0, 0, 1]))
-    node.color.value.set(...(l?.color ?? [0, 0, 0]))
-    node.softness.value = l?.softness ?? 0
-    node.radius.value = Math.max(l?.radius ?? params.referenceDistance, 1e-4)
+    applyTaggedLightUniforms(node, params.lights[i], params.referenceDistance)
   })
   u.planeK.value = params.plane.k
   u.planeDepth.value = params.plane.depth
   u.referenceDistance.value = Math.max(params.referenceDistance, 1e-6)
   u.rim.value = params.rim
+  u.standaloneRim.value = params.standaloneRim
   u.specular.value = params.specular
   u.mid.value = params.mid
 

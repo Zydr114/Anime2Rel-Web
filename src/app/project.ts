@@ -106,7 +106,11 @@ async function restoreFromManifest(
     }
   }
 
-  const doc = conformProject(manifest, { background, character })
+  const warnings: string[] = []
+  const doc = conformProject(manifest, { background, character }, warnings)
+  if (warnings.length > 0) {
+    useUI.getState().notify(warnings[0], 'warn')
+  }
   const bgEntry = getAsset(background.id)
   if (bgEntry) {
     useUI.getState().setDynamicSeed(extractSeedFromBitmap(bgEntry.bitmap))

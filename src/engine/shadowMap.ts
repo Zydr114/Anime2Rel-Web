@@ -30,7 +30,10 @@ const FEET = 0.03
 export function createShadowMapUniforms() {
   const v3 = () => uniform(new THREE.Vector3())
   return {
-    point: uniform(0),
+    /** 投影模式枚举：0 = ortho（正交），1 = perspective（透视） */
+    projection: uniform(0),
+    /** 聚光灯外锥角余弦；非聚光灯为 -1（不裁剪） */
+    coneCos: uniform(-1),
     light: v3(),
     e1: uniform(new THREE.Vector3(1, 0, 0)),
     e2: uniform(new THREE.Vector3(0, 1, 0)),
@@ -75,18 +78,18 @@ export function createShadowMapPass(u: ShadowMapUniforms, placement: Placement, 
     const a = u.rect.x.add(screenUV.x.mul(u.rect.z))
     const b = u.rect.y.add(screenUV.y.mul(u.rect.w))
     const lateral = u.e1.mul(a).add(u.e2.mul(b))
-    const isPoint = u.point.greaterThan(0.5)
-    const origin = select(isPoint, u.light, lateral)
-    const dir = select(isPoint, normalize(u.forward.add(lateral)), u.forward)
+    const isPerspective = u.projection.greaterThan(0.5)
+    const origin = select(isPerspective, u.light, lateral)
+    const dir = select(isPerspective, normalize(u.forward.add(lateral)), u.forward)
 
-    // 光线与包围盒的交段；方向光的起点在 s = 0 的平面上，参数 t 就是 s
+    // 光线与包围盒的交段；正交投影的起点在 s = 0 的平面上，参数 t 就是 s
     const nonZero = (v: FloatNode) => select(abs(v).lessThan(1e-6), float(1e-6), v)
     const safe = vec3(nonZero(dir.x), nonZero(dir.y), nonZero(dir.z))
     const ta = u.boxMin.sub(origin).div(safe)
     const tb = u.boxMax.sub(origin).div(safe)
     const near = min(ta, tb)
     const far = max(ta, tb)
-    const t0 = max(max(near.x, near.y), max(near.z, select(isPoint, float(0), float(-1e9))))
+    const t0 = max(max(near.x, near.y), max(near.z, select(isPerspective, float(0), float(-1e9))))
     const t1 = min(min(far.x, far.y), far.z)
     const stepLen = max(t1.sub(t0), 0).div(SHADOW_MAP_STEPS)
     // 一个纹素在光源空间中的宽度（米），灯的贴图坐标是正切，按距离换算
@@ -108,7 +111,7 @@ export function createShadowMapPass(u: ShadowMapUniforms, placement: Placement, 
         const uv = placement.toCharUV(q)
         const inside = step(0, uv.x).mul(step(uv.x, 1)).mul(step(0, uv.y)).mul(step(uv.y, 1)).mul(step(1e-3, dist))
         // 采样的范围取步长与纹素宽度中较大的一个，换算到立绘纹素
-        const footprint = max(stepLen, texel.mul(select(isPoint, t, float(1)))).mul(u.focal).div(max(dist, 1e-4))
+        const footprint = max(stepLen, texel.mul(select(isPerspective, t, float(1)))).mul(u.focal).div(max(dist, 1e-4))
         const sample = sampleLevel(character, uv, log2(max(footprint.div(pu.charScale), 1)))
         const alpha = sample.a.mul(inside)
         If(alpha.greaterThan(0.02), () => {
@@ -142,12 +145,12 @@ export function createShadowMapPass(u: ShadowMapUniforms, placement: Placement, 
  * 比遮挡点更靠近光源（s 更小）的受影点不受影响。bias 为米。
  */
 export function shadowLookup(u: ShadowMapUniforms, map: TextureNode, x: Vec3Node, bias: FloatNode): FloatNode {
-  const isPoint = u.point.greaterThan(0.5)
+  const isPerspective = u.projection.greaterThan(0.5)
   const y = x.sub(u.light)
   const depth = max(dot(y, u.forward), 1e-6)
-  const a = select(isPoint, dot(y, u.e1).div(depth), dot(x, u.e1))
-  const b = select(isPoint, dot(y, u.e2).div(depth), dot(x, u.e2))
-  const s = select(isPoint, length(y), dot(x, u.forward))
+  const a = select(isPerspective, dot(y, u.e1).div(depth), dot(x, u.e1))
+  const b = select(isPerspective, dot(y, u.e2).div(depth), dot(x, u.e2))
+  const s = select(isPerspective, length(y), dot(x, u.forward))
   const uv = vec2(a.sub(u.rect.x).div(u.rect.z), b.sub(u.rect.y).div(u.rect.w))
   const sn = s.sub(u.range.x).div(u.range.y)
   const border = float(1).div(max(u.size, 1))
@@ -155,8 +158,11 @@ export function shadowLookup(u: ShadowMapUniforms, map: TextureNode, x: Vec3Node
     .mul(smoothstep(0, border, float(1).sub(uv.x)))
     .mul(smoothstep(0, border, uv.y))
     .mul(smoothstep(0, border, float(1).sub(uv.y)))
-  // 贴图坐标 1 对应的米数：灯按受影点的距离换算
-  const metres = u.rect.z.mul(select(isPoint, s, float(1)))
+  // 聚光灯外锥角裁剪（coneCos <= -0.99 时恒为 1）
+  const coneCosVal = dot(normalize(y), u.forward)
+  const inCone = select(u.coneCos.greaterThan(-0.99), smoothstep(u.coneCos, min(u.coneCos.add(0.05), 1.0), coneCosVal), float(1))
+  // 贴图坐标 1 对应的米数：透视投影按受影点的距离换算
+  const metres = u.rect.z.mul(select(isPerspective, s, float(1)))
 
   const coarse = sampleLevel(map, uv, log2(max(u.height.mul(COARSE).div(metres).mul(u.size), 1)))
   const blocker0 = coarse.g.div(max(coarse.r, 1e-4)).clamp(0, 1)
@@ -164,7 +170,7 @@ export function shadowLookup(u: ShadowMapUniforms, map: TextureNode, x: Vec3Node
   const fine = sampleLevel(map, uv, log2(max(radius.mul(u.size), 1)))
   const blocker = fine.g.div(max(fine.r, 1e-4)).clamp(0, 1)
   const offset = bias.div(u.range.y)
-  return fine.r.mul(smoothstep(blocker.add(offset), blocker.add(offset.mul(2)), sn)).mul(inside).mul(step(1e-4, coarse.r))
+  return fine.r.mul(smoothstep(blocker.add(offset), blocker.add(offset.mul(2)), sn)).mul(inside).mul(inCone).mul(step(1e-4, coarse.r))
 }
 
 /** 立绘正面的位置（figure）总是设置，离地遮蔽与地面反光也用它；贴图边长（u.size）在渲染贴图时由引擎设置 */
@@ -179,7 +185,8 @@ export function applyShadowMapParams(u: ShadowMapUniforms, params: ShadowParams)
   u.self.value = map?.self ?? 0
   u.lightIndex.value = map ? map.lightIndex : -1
   if (!map) return
-  u.point.value = map.point ? 1 : 0
+  u.projection.value = map.projection === 'perspective' ? 1 : 0
+  u.coneCos.value = map.coneCos
   u.light.value.set(...map.light)
   u.e1.value.set(...map.e1)
   u.e2.value.set(...map.e2)

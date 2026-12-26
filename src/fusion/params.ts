@@ -1,7 +1,7 @@
 /**
  * 由融合参数与统计量换算出的着色器参数（docs/Plan.md §3.3）。纯函数，GPU 实现见 src/engine/fusion.ts。
  * 颜色匹配：白平衡适配 → Oklab 影调曲线 → 饱和度收敛 → 环境色调；
- * 重光照：C · lerp(1, S(N) / S_ref, strength) + 轮廓光 + 高光，S_ref 是正面半球上的平均光照。
+ * 重光照：C · lerp(1, S(N) / S_ref, strength) + 轮廓光 + 高光，S_ref 是正面半球上的平均光照（独立轮廓光不参与 S_ref）。
  */
 import { adaptationMatrix, luminance, type Mat3 } from '@/algo/cat'
 import { normalize, sceneDepth, unproject, type DepthScale } from '@/algo/camera'
@@ -10,7 +10,14 @@ import { focalLength } from '@/algo/normals'
 import { evalSh, type ShRgb, type Vec3 } from '@/algo/sh'
 import { pointAttenuation, wrapDiffuse } from '@/algo/shading'
 import { monotoneCurve, type MonotoneCurve } from '@/algo/curve'
-import { pointLightRadius, type LightingDoc } from '@/lighting/model'
+import {
+  areaLightBasis,
+  LIGHT_TYPE_TAG,
+  pointLightRadius,
+  type Light,
+  type LightingDoc,
+  type LightTypeTag,
+} from '@/lighting/model'
 import { RELIGHT_STYLES, type FusionDoc, type RelightStyle } from './model'
 import type { BackgroundInfo, FusionStats } from './protocol'
 import type { LabStats } from './stats'
@@ -26,6 +33,12 @@ const SATURATION_SCALE = [0.4, 1.15] as const
 const VISIBILITY = [0.4, 1.3] as const
 /** 肤色保护时色调与饱和度调整保留的比例 */
 export const SKIN_KEEP = 0.3
+
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const smoothstep = (edge0: number, edge1: number, x: number): number => {
+  const t = clamp((x - edge0) / Math.max(edge1 - edge0, 1e-6), 0, 1)
+  return t * t * (3 - 2 * t)
+}
 
 /** 白平衡适配矩阵：立绘按 D65 绘制，适配到按强度插值的背景白点。 */
 export function whiteAdaptation(colorMatch: FusionDoc['colorMatch'], background: Vec3): Mat3 {
@@ -62,15 +75,140 @@ export function styleDiffuse(style: RelightStyle, cos: number, softness: number,
 }
 
 export interface FusionLight {
-  /** 0 方向光，1 点光源 */
-  type: 0 | 1
-  /** 方向光：指向光源的单位向量；点光源：相机空间位置 */
-  vector: Vec3
+  /** 0=directional, 1=point, 2=spot, 3=area, 4=rim */
+  typeTag: LightTypeTag
+  /** 相机空间位置（point/spot/area 有效） */
+  position: Vec3
+  /** 方向向量：directional/rim 为指向光源单位向量；spot 为照射方向；area 为发光面法线 */
+  direction: Vec3
+  /** 面光源局部右轴（模长编码半宽 width/2） */
+  right: Vec3
+  /** 面光源局部上轴（模长编码半高 height/2） */
+  up: Vec3
   /** 线性 RGB，已乘以强度和直射光可见度 */
   color: Vec3
-  softness: number
-  /** 点光源半衰物理半径（米）；方向光不使用 */
-  radius: number
+  /** [softness, radius, p2, p3]：spot 为 cosInner/cosOuter，area 为 width/height，rim 为 width/wrap */
+  params: [number, number, number, number]
+}
+
+/** 将文档中的任意光源打包为统一 GPU/CPU FusionLight 结构。 */
+export function packFusionLight(
+  l: Light,
+  size: Size,
+  fovDeg: number,
+  depthScale: DepthScale,
+  referenceDistance: number,
+  visibility = 1,
+): FusionLight {
+  const color: Vec3 = [l.color[0] * l.intensity * visibility, l.color[1] * l.intensity * visibility, l.color[2] * l.intensity * visibility]
+  switch (l.type) {
+    case 'directional':
+      return {
+        typeTag: LIGHT_TYPE_TAG.directional,
+        position: [0, 0, 0],
+        direction: normalize(l.direction),
+        right: [0, 0, 0],
+        up: [0, 0, 0],
+        color,
+        params: [l.softness, referenceDistance, 0, 0],
+      }
+    case 'point': {
+      const radius = pointLightRadius(l, referenceDistance)
+      return {
+        typeTag: LIGHT_TYPE_TAG.point,
+        position: unproject(l.position, l.position.depth, size, fovDeg, depthScale),
+        direction: [0, 0, 1],
+        right: [0, 0, 0],
+        up: [0, 0, 0],
+        color,
+        params: [l.softness, radius, 0, 0],
+      }
+    }
+    case 'spot': {
+      const radius = pointLightRadius(l, referenceDistance)
+      const inner = clamp(l.innerAngle, 0.01, Math.PI / 2 - 0.02)
+      const outer = clamp(Math.max(l.outerAngle, inner + 0.01), inner + 0.01, Math.PI / 2)
+      return {
+        typeTag: LIGHT_TYPE_TAG.spot,
+        position: unproject(l.position, l.position.depth, size, fovDeg, depthScale),
+        direction: normalize(l.direction),
+        right: [0, 0, 0],
+        up: [0, 0, 0],
+        color,
+        params: [l.softness, radius, Math.cos(inner), Math.cos(outer)],
+      }
+    }
+    case 'area': {
+      const radius = pointLightRadius(l, referenceDistance)
+      const { normal, right, up } = areaLightBasis(l.direction, l.up)
+      const halfW = Math.max(l.width * 0.5, 0.02)
+      const halfH = Math.max(l.height * 0.5, 0.02)
+      return {
+        typeTag: LIGHT_TYPE_TAG.area,
+        position: unproject(l.position, l.position.depth, size, fovDeg, depthScale),
+        direction: normal,
+        right: [right[0] * halfW, right[1] * halfW, right[2] * halfW],
+        up: [up[0] * halfH, up[1] * halfH, up[2] * halfH],
+        color,
+        params: [l.softness, radius, l.width, l.height],
+      }
+    }
+    case 'rim':
+      return {
+        typeTag: LIGHT_TYPE_TAG.rim,
+        position: [0, 0, 0],
+        direction: normalize(l.direction),
+        right: [0, 0, 0],
+        up: [0, 0, 0],
+        color,
+        params: [l.softness, 1, l.width, l.wrap],
+      }
+  }
+}
+
+/** CPU 侧统一求值单盏 FusionLight 在点 at（相机空间）处的等效方向与有效颜色，与 GPU evalTaggedLight 严格一致。 */
+export function effectiveFusionLight(light: FusionLight, at: Vec3): { direction: Vec3; color: Vec3 } {
+  switch (light.typeTag) {
+    case LIGHT_TYPE_TAG.directional:
+      return { direction: light.direction, color: light.color }
+    case LIGHT_TYPE_TAG.rim:
+      return { direction: light.direction, color: [0, 0, 0] }
+    case LIGHT_TYPE_TAG.point: {
+      const v: Vec3 = [light.position[0] - at[0], light.position[1] - at[1], light.position[2] - at[2]]
+      const k = pointAttenuation(Math.hypot(...v), light.params[1])
+      return { direction: normalize(v), color: [light.color[0] * k, light.color[1] * k, light.color[2] * k] }
+    }
+    case LIGHT_TYPE_TAG.spot: {
+      const v: Vec3 = [light.position[0] - at[0], light.position[1] - at[1], light.position[2] - at[2]]
+      const dist = Math.hypot(...v)
+      const dir = normalize(v)
+      const distAtten = pointAttenuation(dist, light.params[1])
+      const spotCos = dot([-dir[0], -dir[1], -dir[2]], light.direction)
+      const cone = smoothstep(light.params[3], light.params[2], spotCos)
+      const k = distAtten * cone
+      return { direction: dir, color: [light.color[0] * k, light.color[1] * k, light.color[2] * k] }
+    }
+    case LIGHT_TYPE_TAG.area: {
+      const halfW = Math.max(Math.hypot(...light.right), 1e-4)
+      const halfH = Math.max(Math.hypot(...light.up), 1e-4)
+      const uAxis: Vec3 = [light.right[0] / halfW, light.right[1] / halfW, light.right[2] / halfW]
+      const vAxis: Vec3 = [light.up[0] / halfH, light.up[1] / halfH, light.up[2] / halfH]
+      const rel: Vec3 = [at[0] - light.position[0], at[1] - light.position[1], at[2] - light.position[2]]
+      const pu = clamp(dot(rel, uAxis), -halfW, halfW)
+      const pv = clamp(dot(rel, vAxis), -halfH, halfH)
+      const closest: Vec3 = [
+        light.position[0] + uAxis[0] * pu + vAxis[0] * pv,
+        light.position[1] + uAxis[1] * pu + vAxis[1] * pv,
+        light.position[2] + uAxis[2] * pu + vAxis[2] * pv,
+      ]
+      const v: Vec3 = [closest[0] - at[0], closest[1] - at[1], closest[2] - at[2]]
+      const dist = Math.hypot(...v)
+      const dir = normalize(v)
+      const facing = smoothstep(-0.05, 0.15, dot([-dir[0], -dir[1], -dir[2]], light.direction))
+      const k = pointAttenuation(dist, light.params[1]) * facing
+      return { direction: dir, color: [light.color[0] * k, light.color[1] * k, light.color[2] * k] }
+    }
+  }
 }
 
 export interface FusionParams {
@@ -100,6 +238,8 @@ export interface FusionParams {
   referenceDistance: number
   /** 轮廓光与高光的系数（已除以 S_ref 的亮度）以及立绘中间调的线性亮度 */
   rim: number
+  /** 独立轮廓光（typeTag=4）的归一化倍率，不依赖 S_ref 下限避免纯轮廓光时失效 */
+  standaloneRim: number
   specular: number
   mid: number
 
@@ -162,29 +302,20 @@ export function fusionParams(input: FusionInputs): FusionParams {
   const visibility =
     stats && background ? clamp(Math.sqrt(luminance(stats.localColor) / Math.max(luminance(background.meanColor), 1e-4)), ...VISIBILITY) : 1
   const enabled = lighting.lights.filter((l) => l.enabled).slice(0, FUSION_LIGHTS)
-  const lights: FusionLight[] = enabled.map((l) => {
-    const color = l.color.map((c) => c * l.intensity * visibility) as Vec3
-    const radius = pointLightRadius(l, referenceDistance)
-    if (l.type === 'directional') return { type: 0, vector: l.direction, color, softness: l.softness, radius }
-    return { type: 1, vector: unproject(l.position, l.position.depth, size, fovDeg, scale), color, softness: l.softness, radius }
-  })
+  const lights: FusionLight[] = enabled.map((l) => packFusionLight(l, size, fovDeg, scale, referenceDistance, visibility))
   const ambient = Float64Array.from(input.ambient ?? new Array<number>(27).fill(0), (v) => v * lighting.ambient)
 
-  // S_ref：立绘中心处的光照在正面半球上的平均
+  // S_ref：立绘中心处的光照在正面半球上的平均（显式排除独立轮廓光 typeTag === 4）
   const cel = { threshold: rl.celThreshold, softness: rl.celSoftness }
-  const atCenter = lights.map((l) => {
-    if (l.type === 0) return { direction: l.vector, color: l.color }
-    const v: Vec3 = [l.vector[0] - at[0], l.vector[1] - at[1], l.vector[2] - at[2]]
-    const k = pointAttenuation(Math.hypot(...v), l.radius)
-    return { direction: normalize(v), color: l.color.map((c) => c * k) as Vec3 }
-  })
+  const diffuseLights = lights.filter((l) => l.typeTag !== LIGHT_TYPE_TAG.rim)
+  const atCenter = diffuseLights.map((l) => ({ ...effectiveFusionLight(l, at), softness: l.params[0] }))
   const reference: Vec3 = [0, 0, 0]
   for (const n of HEMISPHERE) {
     const s = evalSh(ambient, n).map((v) => Math.max(0, v))
-    atCenter.forEach((l, i) => {
-      const d = styleDiffuse(rl.style, n[0] * l.direction[0] + n[1] * l.direction[1] + n[2] * l.direction[2], lights[i].softness, cel)
+    for (const l of atCenter) {
+      const d = styleDiffuse(rl.style, n[0] * l.direction[0] + n[1] * l.direction[1] + n[2] * l.direction[2], l.softness, cel)
       for (let c = 0; c < 3; c++) s[c] += l.color[c] * d
-    })
+    }
     for (let c = 0; c < 3; c++) reference[c] += s[c] / HEMISPHERE.length
   }
   const refLuma = luminance(reference)
@@ -211,6 +342,7 @@ export function fusionParams(input: FusionInputs): FusionParams {
     plane: { k: D / focalLength(size.width, size.height, fovDeg), depth: D },
     referenceDistance,
     rim: lit ? rl.rim / refLuma : 0,
+    standaloneRim: 1 / Math.max(refLuma, 0.25),
     specular: lit ? rl.specular / refLuma : 0,
     mid: tone.ys[1] ** 3,
 

@@ -9,7 +9,7 @@ import type { Vec3 } from '@/algo/sh'
 import type { DepthResult } from '@/depth/protocol'
 import { characterBox, characterDepth, characterGround, characterHeight } from '@/fusion/placement'
 import type { CharacterInfo } from '@/fusion/protocol'
-import { MAX_LIGHT_DEPTH, pointLightRadius } from '@/lighting/model'
+import { areaLightBasis, hasLightPosition, MAX_LIGHT_DEPTH, pointLightRadius, type LightType } from '@/lighting/model'
 import { cameraFocal, type SceneSpatialDoc } from '@/spatial/camera'
 import { characterHeightMeters, MAX_CHAR_METERS, MIN_CHAR_METERS } from '@/spatial/character'
 import { depthScaleFor, depthShiftFor, sceneRangeMeters } from '@/spatial/depthScale'
@@ -18,14 +18,23 @@ import { directionToWorld, docToWorld, worldToDoc } from './space'
 
 export interface Scene3dLight {
   id: string
-  type: 'directional' | 'point'
+  type: LightType
   enabled: boolean
   color: Vec3
-  /** 点光源世界位置（米）或太阳在环绕球面上的世界位置（米） */
+  /** 空间光源（point/spot/area）世界位置（米）或方向/轮廓光在环绕球面上的世界位置（米） */
   position: Vec3
-  /** 方向光的世界单位方向（指向光源） */
+  /** 世界空间单位方向：directional/rim 为指向光源方向；spot 为照射方向；area 为发光面法线 */
   direction: Vec3
-  /** 点光源半衰半径（米） */
+  /** 面光源世界空间右轴与上轴（单位向量） */
+  right: Vec3
+  up: Vec3
+  /** 面光源物理尺寸（米） */
+  width: number
+  height: number
+  /** 聚光灯内外锥半角（弧度） */
+  innerAngle: number
+  outerAngle: number
+  /** 空间光源半衰半径（米） */
   radius: number
 }
 
@@ -151,26 +160,75 @@ export function buildSceneLayout(doc: DocState, depth: DepthResult | undefined, 
     : [target[0], target[1], target[2]]
 
   const lights: Scene3dLight[] = doc.lighting.lights.map((l) => {
-    if (l.type === 'point') {
+    if (hasLightPosition(l)) {
       const z = sceneDepth(l.position.depth, scale)
+      const position = docToWorld(doc.scene, bg, l.position, z)
+      const radius = pointLightRadius(l, centerZ)
+      if (l.type === 'spot') {
+        return {
+          id: l.id,
+          type: 'spot',
+          enabled: l.enabled,
+          color: l.color,
+          position,
+          direction: directionToWorld(doc.scene, l.direction),
+          right: [1, 0, 0],
+          up: [0, 1, 0],
+          width: 0,
+          height: 0,
+          innerAngle: l.innerAngle,
+          outerAngle: l.outerAngle,
+          radius,
+        }
+      }
+      if (l.type === 'area') {
+        const basis = areaLightBasis(l.direction, l.up)
+        return {
+          id: l.id,
+          type: 'area',
+          enabled: l.enabled,
+          color: l.color,
+          position,
+          direction: directionToWorld(doc.scene, basis.normal),
+          right: directionToWorld(doc.scene, basis.right),
+          up: directionToWorld(doc.scene, basis.up),
+          width: l.width,
+          height: l.height,
+          innerAngle: 0,
+          outerAngle: 0,
+          radius,
+        }
+      }
       return {
         id: l.id,
         type: 'point',
         enabled: l.enabled,
         color: l.color,
-        position: docToWorld(doc.scene, bg, l.position, z),
+        position,
         direction: [0, 1, 0],
-        radius: pointLightRadius(l, centerZ),
+        right: [1, 0, 0],
+        up: [0, 1, 0],
+        width: 0,
+        height: 0,
+        innerAngle: 0,
+        outerAngle: 0,
+        radius,
       }
     }
     const wDir = directionToWorld(doc.scene, l.direction)
     return {
       id: l.id,
-      type: 'directional',
+      type: l.type,
       enabled: l.enabled,
       color: l.color,
       direction: wDir,
       position: [target[0] + wDir[0] * sunRadius, target[1] + wDir[1] * sunRadius, target[2] + wDir[2] * sunRadius],
+      right: [1, 0, 0],
+      up: [0, 1, 0],
+      width: 0,
+      height: 0,
+      innerAngle: 0,
+      outerAngle: 0,
       radius: centerZ,
     }
   })
