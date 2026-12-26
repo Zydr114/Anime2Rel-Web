@@ -232,7 +232,7 @@ function backgroundThumbnail(ref: AssetRef): Promise<Blob | null> {
     let blob: Promise<Blob | null> = Promise.resolve(null)
     if (bitmap && typeof OffscreenCanvas !== 'undefined') {
       const canvas = new OffscreenCanvas(size.width, size.height)
-      canvas.getContext('2d')?.drawImage(bitmap, 0, 0, size.width, size.height)
+      canvas.getContext('2d', { willReadFrequently: true })?.drawImage(bitmap, 0, 0, size.width, size.height)
       blob = canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 }).catch(() => null)
     }
     cachedThumb = { id: ref.id, blob }

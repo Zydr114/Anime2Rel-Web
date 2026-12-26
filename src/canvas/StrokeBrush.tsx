@@ -35,7 +35,7 @@ export function StrokeBrush(props: StrokeBrushProps) {
     if (!canvas || !overlay) return
     canvas.width = overlay.width
     canvas.height = overlay.height
-    canvas.getContext('2d')?.putImageData(overlay, 0, 0)
+    canvas.getContext('2d', { willReadFrequently: true })?.putImageData(overlay, 0, 0)
   }, [overlay])
 
   const radius = size / 2 / Math.max(view.zoom, 1e-4)

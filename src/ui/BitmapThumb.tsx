@@ -16,7 +16,7 @@ export function BitmapThumb({ assetId, maxEdge = 156, className = '' }: { assetI
     canvas.height = size.height
     canvas.style.width = `${size.width / dpr}px`
     canvas.style.height = `${size.height / dpr}px`
-    const ctx = canvas.getContext('2d')
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
     if (!ctx) return
     ctx.clearRect(0, 0, size.width, size.height)
     ctx.drawImage(asset.bitmap, 0, 0, size.width, size.height)

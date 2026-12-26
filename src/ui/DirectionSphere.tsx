@@ -48,7 +48,7 @@ export function DirectionSphere({ scene, lights, preview, selected, onSelect, on
     const px = Math.round(RADIUS * 2 * dpr)
     canvas.width = px
     canvas.height = px
-    const ctx = canvas.getContext('2d')
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
     if (!ctx) return
     const img = ctx.createImageData(px, px)
     const ambient = preview?.ambient ?? new Float64Array(27)

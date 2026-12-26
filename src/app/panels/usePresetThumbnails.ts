@@ -58,7 +58,7 @@ function toDataUrl({ width, height }: Thumbnails, pixels: Uint8Array): string {
   canvas ??= document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0)
+  canvas.getContext('2d', { willReadFrequently: true })!.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0)
   return canvas.toDataURL('image/jpeg', 0.9)
 }
 

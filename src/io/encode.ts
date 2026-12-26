@@ -33,7 +33,7 @@ export function createImageWriter(format: ImageFormat, width: number, height: nu
     return { write: (rgba, _y, rows) => png.write(rgba, rows), finish: () => png.finish() }
   }
   const canvas = new OffscreenCanvas(width, height)
-  const ctx = canvas.getContext('2d')
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) throw new Error('无法创建 2D 画布')
   return {
     write: async (rgba, y, rows) => {
