@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { inverseDepth, normalize, PSEUDO_SCALE, unproject } from '@/algo/camera'
+import { inverseDepth, normalize, pixelToRay, PSEUDO_SCALE, unproject } from '@/algo/camera'
 import { kelvinToRgb, nearestKelvin } from '@/algo/kelvin'
 import { oklabImage } from '@/algo/oklab'
 import type { Vec3 } from '@/algo/sh'
@@ -407,6 +407,63 @@ describe('fusion parameters', () => {
     }
   })
 
+  describe('per-light highlight normalization', () => {
+    const size = { width: 800, height: 600 }
+    const center = { x: 400, y: 300 }
+    const params = (lights: Light[], ambient = 0.05) => fusionParams({
+      fusion: { ...DEFAULT_FUSION, relight: { ...DEFAULT_FUSION.relight, specular: 0.5, rim: 0.6 } },
+      size, center, fovDeg: 60, depth: 0.5, depthScale: PSEUDO_SCALE,
+      bounds: { x0: 200, y0: 50, x1: 600, y1: 550 },
+      background: null, stats: null,
+      ambient: new Float64Array(27).fill(ambient / 0.282095, 0, 3),
+      lighting: { ...DEFAULT_LIGHTING, lights },
+    })
+    const narrow = (x: number, depth: number, dir: Vec3) => ({
+      ...newSpotLight({ x, y: 300, depth }, dir, 2, 2.5),
+      innerAngle: 3 * Math.PI / 180,
+      outerAngle: 5 * Math.PI / 180,
+    })
+
+    it('keeps a fixed light stable as a narrow spot moves off the right edge', () => {
+      const front: Light = { ...newDirectionalLight(0.2), direction: [0, 0, 1] }
+      const fixed = params([front])
+      const at = unproject(center, 0.5, size, 60, PSEUDO_SCALE)
+      for (const x of [602, 603, 604, 605]) {
+        const edge = narrow(400 + (x - 400) * 0.65 / 0.6, 0.55, [0, 0, -1])
+        const p = params([front, edge])
+        expect(effectiveFusionLight(p.lights[1], at).color[0]).toBe(0)
+        expect(p.lights[0].highlightScale).toBe(1)
+        expect(p.specular / fixed.specular).toBeCloseTo(1, 3)
+        expect(p.rim / fixed.rim).toBeCloseTo(1, 3)
+        // 中心的漫反射未触及着色器的 4 倍上限，实际亮度也应稳定。
+        const ratio = (0.05 + front.intensity) * p.inverseReference[0]
+        expect(ratio).toBeLessThan(4)
+        expect(ratio).toBeCloseTo(0.25 * fixed.inverseReference[0], 3)
+      }
+    })
+
+    it('limits disjoint spots individually and preserves slots around an independent rim', () => {
+      const spot = (x: number) => narrow(x, 0.85, pixelToRay({ x, y: 300 }, size, 60))
+      const left = spot(300)
+      const right = spot(500)
+      const one = params([left], 0.2)
+      const both = params([right, newRimLight(), left], 0.2)
+      const at = unproject({ x: 300, y: 300 }, 0.5, size, 60, PSEUDO_SCALE)
+      expect(effectiveFusionLight(both.lights[0], at).color[0]).toBe(0)
+      expect(both.lights[1].highlightScale).toBe(1)
+      expect(both.lights[2].highlightScale).toBeLessThan(1)
+      for (const key of ['specular', 'rim'] as const) {
+        expect(both[key] * both.lights[2].highlightScale).toBeCloseTo(one[key] * one.lights[0].highlightScale, 6)
+      }
+    })
+
+    it('retains hemisphere normalization for a legacy directional backlight', () => {
+      const p = params([{ ...newDirectionalLight(1), direction: [0, 0, -1] }])
+      expect(p.lights[0].highlightScale).toBe(1)
+      expect(p.rim).toBeCloseTo(11.496, 2)
+    })
+  })
+
   it('has no exposure or highlight jump across UI intensity and distance steps for a narrow spotlight without ambient', () => {
     const size = { width: 800, height: 600 }
     const fovDeg = 60
@@ -438,8 +495,8 @@ describe('fusion parameters', () => {
       // 与着色器一致：ratio = clamp(irradiance * inverseReference, 0, 4)，默认法线朝向相机 (0, 0, 1)
       const ratio = Math.min(Math.max(direct * p.inverseReference[0], 0), 4)
       const diffuseMult = 1 + p.relight * (ratio - 1)
-      const specScaled = direct * p.specular
-      const rimScaled = direct * p.rim
+      const specScaled = direct * p.lights[0].highlightScale * p.specular
+      const rimScaled = direct * p.lights[0].highlightScale * p.rim
       return { diffuseMult, specScaled, rimScaled, p }
     }
 

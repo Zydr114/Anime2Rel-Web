@@ -2,7 +2,7 @@
  * 2D 光源编辑器的纯几何投影与手柄定位逻辑（与 React 组件解耦，便于单元测试与 Fast Refresh）。
  */
 import { rayToPixel, unproject, type DepthScale } from '@/algo/camera'
-import type { Point, Size } from '@/algo/geometry'
+import { clamp, type Point, type Size } from '@/algo/geometry'
 import { focalLength } from '@/algo/normals'
 import type { Vec3 } from '@/algo/sh'
 import { hasLightPosition, pointLightRadius, type Light } from '@/lighting/model'
@@ -22,7 +22,7 @@ export const MIN_HANDLE_SEPARATION = POSITION_HANDLE_RADIUS + 2 + TARGET_HIT_RAD
 const OFFSET_HANDLE_DIST = 34
 
 export interface TargetHandlePlacement {
-  /** 目标手柄在屏幕上的显示与命中位置（始终位于视口内且与位置手柄分离） */
+  /** 目标手柄在屏幕上的显示与命中位置（静止时与位置手柄分离） */
   at: Point
   /** 真实三维目标点在屏幕上的投影坐标（作为拖拽反投影的基准点，偏移显示时与 at 解耦） */
   projectedAt: Point
@@ -64,6 +64,15 @@ function safeViewportBox(viewport: Size): ScreenBox {
   const minY = Math.min(pad, viewport.height * 0.5)
   const maxY = Math.max(minY, viewport.height - pad)
   return { minX, maxX, minY, maxY }
+}
+
+/** 拖拽期间固定按下时的显示偏移。只约束可见手柄，反投影始终使用未经裁剪的坐标。 */
+export function dragTargetPlacement(start: TargetHandlePlacement, projectedAt: Point, viewport?: Size): TargetHandlePlacement {
+  const x = start.at.x + (projectedAt.x - start.projectedAt.x)
+  const y = start.at.y + (projectedAt.y - start.projectedAt.y)
+  const box = viewport && viewport.width > 0 && viewport.height > 0 ? safeViewportBox(viewport) : null
+  const at = box ? { x: clamp(x, box.minX, box.maxX), y: clamp(y, box.minY, box.maxY) } : { x, y }
+  return { at, projectedAt, z: start.z, offset: start.offset || x !== at.x || y !== at.y }
 }
 
 function insideBox(p: Point, box: ScreenBox): boolean {
@@ -119,7 +128,7 @@ export function resolveLightPlacement(
   if (hasLightPosition(light)) {
     const at = toScreen(light.position)
     const spec = getLightSpec(light.type)
-    if (spec.capabilities.hasTarget && (light.type === 'spot' || light.type === 'area')) {
+    if (spec.capabilities.hasTarget && 'direction' in light) {
       const origin = unproject(light.position, light.position.depth, doc, fovDeg, scale)
       const z0 = -origin[2]
       const minZ = Math.min(0.05, z0 * 0.5)
@@ -165,8 +174,10 @@ export function resolveLightPlacement(
           const projectedAt = toScreen(targetDoc)
           const projDist = Math.hypot(projectedAt.x - at.x, projectedAt.y - at.y)
           const needsOffset = projDist < MIN_HANDLE_SEPARATION || (vpBox !== null && !insideBox(projectedAt, vpBox))
-          const prefX = vLen > 1e-4 ? vx / vLen : Math.SQRT1_2
-          const prefY = vLen > 1e-4 ? vy / vLen : -Math.SQRT1_2
+          // 共线附近的投影方向极不稳定。使用固定的避让方向，避免松开鼠标时手柄翻到灯的另一侧。
+          const useRay = projDist >= MIN_HANDLE_SEPARATION && vLen > 1e-4
+          const prefX = useRay ? vx / vLen : Math.SQRT1_2
+          const prefY = useRay ? vy / vLen : -Math.SQRT1_2
           const displayAt = needsOffset ? pickOffsetDisplayAt(at, prefX, prefY, vpBox) : projectedAt
           return {
             kind: 'position',

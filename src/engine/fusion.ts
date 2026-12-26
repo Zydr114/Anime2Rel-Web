@@ -96,7 +96,7 @@ export function createFusionNode(input: FusionNodeInput) {
     celSoftness: uniform(0.05),
     inverseReference: uniform(new THREE.Vector3(1, 1, 1)),
     sh: Array.from({ length: 9 }, v3),
-    lights: Array.from({ length: FUSION_LIGHTS }, createTaggedLightUniforms),
+    lights: Array.from({ length: FUSION_LIGHTS }, () => ({ ...createTaggedLightUniforms(), highlightScale: uniform(1) })),
     planeK: uniform(0),
     planeDepth: uniform(1),
     referenceDistance: uniform(1),
@@ -210,7 +210,8 @@ export function createFusionNode(input: FusionNodeInput) {
     const lxy = ev.dir.xy.div(max(length(ev.dir.xy), 1e-4))
     const viewDot = dot(ev.dir, V)
     const side = mix(saturate(dot(nxy, lxy)), 1, saturate(viewDot.negate()))
-    rimLight = rimLight.add(color.mul(side).mul(saturate(viewDot.mul(-0.7).add(0.3))))
+    const highlightColor = color.mul(l.highlightScale)
+    rimLight = rimLight.add(highlightColor.mul(side).mul(saturate(viewDot.mul(-0.7).add(0.3))))
     // 独立轮廓光（typeTag === 4）：绕过漫反射 irradiance 与高光，按各自 width 缩放边缘带距离与菲涅尔曲线
     const rimW = max(l.params.z, 0.05)
     const lightRimEdge = float(1).sub(saturate(rimEdgeDist.div(rimW))).pow(2)
@@ -222,7 +223,7 @@ export function createFusionNode(input: FusionNodeInput) {
     const shininess = mix(48, 12, softness)
     const specNorm = shininess.add(8).div(48)
     const frontFacing = smoothstep(0, 0.15, x)
-    specLight = specLight.add(color.mul(pow(max(dot(N, hVec), 0), shininess)).mul(specNorm).mul(frontFacing))
+    specLight = specLight.add(highlightColor.mul(pow(max(dot(N, hVec), 0), shininess)).mul(specNorm).mul(frontFacing))
   })
   // 边缘带 = alpha × (1 − 模糊 alpha)，轮廓光与 Light Wrap 共用
   const radius = u.wrapRadius
@@ -305,6 +306,7 @@ export function applyFusionParams(u: FusionUniforms, params: FusionParams): void
   u.sh.forEach((node, k) => node.value.set(params.ambient[k * 3], params.ambient[k * 3 + 1], params.ambient[k * 3 + 2]))
   u.lights.forEach((node, i) => {
     applyTaggedLightUniforms(node, params.lights[i], params.referenceDistance)
+    node.highlightScale.value = params.lights[i]?.highlightScale ?? 1
   })
   u.planeK.value = params.plane.k
   u.planeDepth.value = params.plane.depth

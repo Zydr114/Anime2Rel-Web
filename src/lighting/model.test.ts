@@ -17,7 +17,7 @@ import {
   newRimLight,
   newSpotLight,
 } from './model'
-import { getLightSpec, LIGHT_TYPE_LIST } from './registry'
+import { getLightSpec, LIGHT_TYPE_LIST, lightInspectorFields } from './registry'
 
 const doc = { width: 1000, height: 800 }
 const rect = (x0: number, y0: number, x1: number, y1: number) => [
@@ -85,6 +85,30 @@ describe('tagged light model & registry', () => {
     expect(Math.abs(dot(normal, right))).toBeLessThan(1e-6)
     expect(Math.abs(dot(normal, up))).toBeLessThan(1e-6)
     expect(Math.abs(dot(right, up))).toBeLessThan(1e-6)
+  })
+
+  it('binds inspector fields to factory defaults and preserves paired cone limits in radians', () => {
+    for (const spec of LIGHT_TYPE_LIST) {
+      const light = spec.createDefault()
+      const fields = lightInspectorFields(light)
+      for (const field of fields) {
+        expect(field.value).toBeCloseTo(field.defaultValue)
+        expect(field.value).toBeGreaterThanOrEqual(field.min)
+        expect(field.value).toBeLessThanOrEqual(field.max)
+      }
+    }
+    const [inner, outer] = lightInspectorFields(getLightSpec('spot').createDefault())
+    const rad = Math.PI / 180
+    expect(inner.format(inner.value)).toBe('20°')
+    expect(inner.patch(80)).toEqual({ innerAngle: 80 * rad, outerAngle: 82 * rad })
+    expect(outer.patch(5)).toEqual({ innerAngle: 3 * rad, outerAngle: 5 * rad })
+    const [width, height] = lightInspectorFields(getLightSpec('area').createDefault())
+    expect(width.format(width.value)).toBe('1.20 m')
+    expect(height.patch(1.35)).toEqual({ height: 1.35 })
+    const [rimWidth, wrap] = lightInspectorFields(getLightSpec('rim').createDefault())
+    expect(rimWidth.format(rimWidth.value)).toBe('1.00×')
+    expect(wrap.format(wrap.value)).toBe('45%')
+    expect(wrap.patch(0.6)).toEqual({ wrap: 0.6 })
   })
 
   it('registers all 5 light types with consistent tags and capabilities', () => {

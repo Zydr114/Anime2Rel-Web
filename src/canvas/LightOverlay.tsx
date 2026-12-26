@@ -4,7 +4,7 @@
  * - 聚光灯与矩形面光源：额外提供可拖拽的 2D 瞄准目标点手柄与光锥/矩形框指示，实时更新照射方向；
  * - 方向光与独立轮廓光：画幅内显示手柄，画幅外在边缘显示来光方向箭头指示器。
  */
-import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { inverseDepth, normalize, pixelToRay, sceneDepth, unproject } from '@/algo/camera'
 import { linearToHex } from '@/algo/color'
 import { clamp, docToScreen, screenToDoc, type Point, type Size, type ViewTransform } from '@/algo/geometry'
@@ -17,10 +17,12 @@ import { useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
 import {
+  dragTargetPlacement,
   POSITION_HANDLE_RADIUS,
   resolveLightPlacement,
   TARGET_HANDLE_SIZE,
   TARGET_HIT_RADIUS,
+  type TargetHandlePlacement,
   unprojectAtZ,
 } from './lightPlacement'
 
@@ -36,8 +38,8 @@ interface ActiveDrag {
   offset: Point
   /** 空间光源固定深度（相机空间参考，不随背景深度突变） */
   fixedDepth: number
-  /** 瞄准目标手柄保存的相机空间轴向距离 z（不套用光源逆深度存储范围，避免远端钳制丢失纵深） */
-  targetZ: number
+  /** 按下时的显示位置、真实投影与相机空间深度 */
+  target?: TargetHandlePlacement
   /** Alt 推拉距离时的基准 Y 与距离（米） */
   alt: boolean
   altStartY: number
@@ -55,6 +57,7 @@ export function LightOverlay({ view, viewport }: LightOverlayProps) {
   const tool = useLighting((s) => s.tool)
   const svgRef = useRef<SVGSVGElement>(null)
   const dragRef = useRef<ActiveDrag | null>(null)
+  const [draggedTarget, setDraggedTarget] = useState<{ lightId: string; target: TargetHandlePlacement } | null>(null)
 
   const bg = doc.background
   if (!bg) return null
@@ -109,9 +112,9 @@ export function LightOverlay({ view, viewport }: LightOverlayProps) {
     kind: 'position' | 'direction' | 'target' | 'edge',
     handleAt: Point,
     fixedDepth: number,
-    targetZ = 0,
+    target?: TargetHandlePlacement,
   ) => {
-    if (e.button !== 0) return
+    if (e.button !== 0 || dragRef.current) return
     e.stopPropagation()
     e.preventDefault()
     useLighting.getState().select(light.id)
@@ -126,7 +129,7 @@ export function LightOverlay({ view, viewport }: LightOverlayProps) {
       kind,
       offset: { x: handleAt.x - ptr.x, y: handleAt.y - ptr.y },
       fixedDepth,
-      targetZ,
+      target,
       alt: e.altKey,
       altStartY: e.clientY,
       altStartMeters: sceneDepth(fixedDepth, curScale),
@@ -159,8 +162,11 @@ export function LightOverlay({ view, viewport }: LightOverlayProps) {
     const curScale = depthScaleFor(getDepthResult(stBg.id), app.doc.scene.scaleFactor)
 
     if (d.kind === 'target') {
+      if (!d.target) return
+      const target = dragTargetPlacement(d.target, targetScreen, viewport)
+      setDraggedTarget({ lightId: d.lightId, target })
       const origin = unproject(light.position, light.position.depth, stBg, app.doc.scene.fovDeg, curScale)
-      const targetPt = unprojectAtZ(docPt, d.targetZ, stBg, app.doc.scene.fovDeg)
+      const targetPt = unprojectAtZ(docPt, target.z, stBg, app.doc.scene.fovDeg)
       const dir: Vec3 = [targetPt[0] - origin[0], targetPt[1] - origin[1], targetPt[2] - origin[2]]
       if (Math.hypot(...dir) > 1e-4) {
         app.updateLight(d.lightId, { direction: normalize(dir) }, false)
@@ -196,6 +202,7 @@ export function LightOverlay({ view, viewport }: LightOverlayProps) {
     if (dragRef.current?.pointerId !== e.pointerId) return
     e.stopPropagation()
     dragRef.current = null
+    setDraggedTarget(null)
     useApp.getState().endGesture()
   }
 
@@ -230,6 +237,7 @@ export function LightOverlay({ view, viewport }: LightOverlayProps) {
           onPointerMove: onMove,
           onPointerUp: onUp,
           onPointerCancel: onUp,
+          onLostPointerCapture: onUp,
         }
 
         if (place.kind === 'edge') {
@@ -251,7 +259,8 @@ export function LightOverlay({ view, viewport }: LightOverlayProps) {
           )
         }
 
-        const target = place.kind === 'position' ? place.target : undefined
+        const placedTarget = place.kind === 'position' ? place.target : undefined
+        const target = draggedTarget?.lightId === light.id ? draggedTarget.target : placedTarget
         const aimRef = target && Math.hypot(target.projectedAt.x - place.at.x, target.projectedAt.y - place.at.y) > 1e-3 ? target.projectedAt : target?.at
         const aimAngle = aimRef ? (Math.atan2(aimRef.y - place.at.y, aimRef.x - place.at.x) * 180) / Math.PI : 0
 
@@ -324,10 +333,11 @@ export function LightOverlay({ view, viewport }: LightOverlayProps) {
                 transform={`translate(${target.at.x} ${target.at.y})`}
                 opacity={light.enabled ? 1 : 0.4}
                 style={{ pointerEvents: 'auto', cursor: 'crosshair' }}
-                onPointerDown={(e) => onDown(e, light, 'target', target.projectedAt, depth, target.z)}
+                onPointerDown={(e) => onDown(e, light, 'target', target.projectedAt, depth, target)}
                 onPointerMove={onMove}
                 onPointerUp={onUp}
                 onPointerCancel={onUp}
+                onLostPointerCapture={onUp}
               >
                 <circle r={TARGET_HIT_RADIUS} fill="transparent" />
                 {light.type === 'spot' ? (

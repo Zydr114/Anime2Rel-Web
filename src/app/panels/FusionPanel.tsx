@@ -22,7 +22,7 @@ import {
   type LightType,
 } from '@/lighting/model'
 import { computeBallPreview } from '@/lighting/preview'
-import { getLightSpec, LIGHT_TYPE_LIST } from '@/lighting/registry'
+import { getLightSpec, LIGHT_TYPE_LIST, lightInspectorFields } from '@/lighting/registry'
 import { sampleDepth } from '@/lighting/sampling'
 import { fromGround, toGround } from '@/spatial/camera'
 import { depthScaleFor, sceneRangeMeters } from '@/spatial/depthScale'
@@ -435,86 +435,11 @@ export function FusionPanel() {
               </div>
             )}
 
-            {activeLight.type === 'spot' && (
+            {activeSpec.fields.length > 0 && (
               <div className="space-y-2">
-                <SliderField
-                  label="内锥角"
-                  value={activeLight.innerAngle * DEG}
-                  min={2}
-                  max={80}
-                  step={1}
-                  defaultValue={20}
-                  format={(v) => `${Math.round(v)}°`}
-                  onChange={(deg) => {
-                    const inner = deg * RAD
-                    const outer = Math.max(activeLight.outerAngle, inner + 2 * RAD)
-                    updateLight(activeLight.id, { innerAngle: inner, outerAngle: outer })
-                  }}
-                />
-                <SliderField
-                  label="外锥角"
-                  value={activeLight.outerAngle * DEG}
-                  min={5}
-                  max={88}
-                  step={1}
-                  defaultValue={40}
-                  format={(v) => `${Math.round(v)}°`}
-                  onChange={(deg) => {
-                    const outer = deg * RAD
-                    const inner = Math.min(activeLight.innerAngle, outer - 2 * RAD)
-                    updateLight(activeLight.id, { innerAngle: Math.max(2 * RAD, inner), outerAngle: outer })
-                  }}
-                />
-              </div>
-            )}
-
-            {activeLight.type === 'area' && (
-              <div className="space-y-2">
-                <SliderField
-                  label="发光面宽度（米）"
-                  value={activeLight.width}
-                  min={0.1}
-                  max={6}
-                  step={0.05}
-                  defaultValue={1.2}
-                  format={(v) => `${v.toFixed(2)} m`}
-                  onChange={(width) => updateLight(activeLight.id, { width: Number(width.toFixed(2)) })}
-                />
-                <SliderField
-                  label="发光面高度（米）"
-                  value={activeLight.height}
-                  min={0.1}
-                  max={6}
-                  step={0.05}
-                  defaultValue={0.8}
-                  format={(v) => `${v.toFixed(2)} m`}
-                  onChange={(height) => updateLight(activeLight.id, { height: Number(height.toFixed(2)) })}
-                />
-              </div>
-            )}
-
-            {activeLight.type === 'rim' && (
-              <div className="space-y-2">
-                <SliderField
-                  label="轮廓宽度倍率"
-                  value={activeLight.width}
-                  min={0.25}
-                  max={3}
-                  step={0.05}
-                  defaultValue={1}
-                  format={(v) => `${v.toFixed(2)}×`}
-                  onChange={(width) => updateLight(activeLight.id, { width: Number(width.toFixed(2)) })}
-                />
-                <SliderField
-                  label="边缘包裹范围"
-                  value={activeLight.wrap}
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  defaultValue={0.45}
-                  format={(v) => `${Math.round(v * 100)}%`}
-                  onChange={(wrap) => updateLight(activeLight.id, { wrap })}
-                />
+                {lightInspectorFields(activeLight).map(({ key, patch, ...slider }) => (
+                  <SliderField key={key} {...slider} onChange={(value) => updateLight(activeLight.id, patch(value))} />
+                ))}
               </div>
             )}
 

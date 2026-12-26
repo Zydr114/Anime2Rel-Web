@@ -1,10 +1,16 @@
 /**
  * 模块化光源类型注册表：集中声明每种光源的名称、图标、默认工厂、属性描述符、方向球样式与 2D/3D 交互能力。
- * 未来新增光源类型只需在此注册条目并在着色器 evalTaggedLight 中添加对应分支，无需逐处修改二元判断。
+ * 这是内置光源的静态注册表。新增类型还需实现文档模型、存档校验、CPU/GPU 求值及相应的空间几何。
  */
 import { normalize } from '@/algo/camera'
 import type { Vec3 } from '@/algo/sh'
 import {
+  DEFAULT_AREA_HEIGHT,
+  DEFAULT_AREA_WIDTH,
+  DEFAULT_RIM_WIDTH,
+  DEFAULT_RIM_WRAP,
+  DEFAULT_SPOT_INNER,
+  DEFAULT_SPOT_OUTER,
   LIGHT_TYPE_TAG,
   LIGHT_TYPES,
   newAreaLight,
@@ -13,9 +19,9 @@ import {
   newRimLight,
   newSpotLight,
   type Light,
+  type LightPatch,
   type LightPosition,
   type LightType,
-  type LightTypeTag,
 } from './model'
 
 export interface LightCapabilities {
@@ -41,14 +47,18 @@ export interface LightCapabilities {
   castsShadow: boolean
 }
 
-export interface LightFieldDescriptor {
-  key: string
+type LightByType = { [L in Light as L['type']]: L }
+
+export interface LightFieldDescriptor<T extends LightType> {
+  key: T extends LightType ? keyof LightByType[T] & string : never
   label: string
   min: number
   max: number
   step: number
-  unit: string
   defaultValue: number
+  format: (value: number) => string
+  read: (light: LightByType[T]) => number
+  patch: (light: LightByType[T], value: number) => LightPatch
 }
 
 export interface CreateLightContext {
@@ -60,9 +70,9 @@ export interface CreateLightContext {
   aimDirection?: Vec3
 }
 
-export interface LightTypeSpec {
-  type: LightType
-  typeTag: LightTypeTag
+export interface LightTypeSpec<T extends LightType> {
+  type: T
+  typeTag: (typeof LIGHT_TYPE_TAG)[T]
   /** 简短中文名（用于芯片列表、编号前缀如「聚光灯 1」） */
   label: string
   /** 完整中文名（用于添加菜单与开关标签） */
@@ -74,13 +84,17 @@ export interface LightTypeSpec {
   /** 添加按钮是否依赖已加载背景 */
   requiresBackground: boolean
   capabilities: LightCapabilities
-  fields: readonly LightFieldDescriptor[]
-  createDefault: (ctx?: CreateLightContext) => Light
+  fields: readonly LightFieldDescriptor<T>[]
+  createDefault: (ctx?: CreateLightContext) => LightByType[T]
 }
 
 const DEFAULT_POS: LightPosition = { x: 500, y: 240, depth: 0.5 }
 
-export const LIGHT_REGISTRY: Record<LightType, LightTypeSpec> = {
+const RAD = Math.PI / 180
+const degrees = (value: number) => `${Math.round(value)}°`
+const meters = (value: number) => `${value.toFixed(2)} m`
+
+export const LIGHT_REGISTRY: { [T in LightType]: LightTypeSpec<T> } = {
   directional: {
     type: 'directional',
     typeTag: LIGHT_TYPE_TAG.directional,
@@ -148,8 +162,18 @@ export const LIGHT_REGISTRY: Record<LightType, LightTypeSpec> = {
       castsShadow: true,
     },
     fields: [
-      { key: 'innerAngle', label: '内锥角', min: 2, max: 80, step: 1, unit: '°', defaultValue: 20 },
-      { key: 'outerAngle', label: '外锥角', min: 5, max: 88, step: 1, unit: '°', defaultValue: 40 },
+      {
+        key: 'innerAngle', label: '内锥角', min: 2, max: 80, step: 1, defaultValue: DEFAULT_SPOT_INNER / RAD,
+        format: degrees,
+        read: (l) => l.innerAngle / RAD,
+        patch: (l, deg) => ({ innerAngle: deg * RAD, outerAngle: Math.max(l.outerAngle, (deg + 2) * RAD) }),
+      },
+      {
+        key: 'outerAngle', label: '外锥角', min: 5, max: 88, step: 1, defaultValue: DEFAULT_SPOT_OUTER / RAD,
+        format: degrees,
+        read: (l) => l.outerAngle / RAD,
+        patch: (l, deg) => ({ outerAngle: deg * RAD, innerAngle: Math.max(2 * RAD, Math.min(l.innerAngle, (deg - 2) * RAD)) }),
+      },
     ],
     createDefault: (ctx) =>
       newSpotLight(
@@ -180,8 +204,14 @@ export const LIGHT_REGISTRY: Record<LightType, LightTypeSpec> = {
       castsShadow: true,
     },
     fields: [
-      { key: 'width', label: '发光面宽度', min: 0.1, max: 6, step: 0.05, unit: 'm', defaultValue: 1.2 },
-      { key: 'height', label: '发光面高度', min: 0.1, max: 6, step: 0.05, unit: 'm', defaultValue: 0.8 },
+      {
+        key: 'width', label: '发光面宽度（米）', min: 0.1, max: 6, step: 0.05, defaultValue: DEFAULT_AREA_WIDTH,
+        format: meters, read: (l) => l.width, patch: (_, width) => ({ width: Number(width.toFixed(2)) }),
+      },
+      {
+        key: 'height', label: '发光面高度（米）', min: 0.1, max: 6, step: 0.05, defaultValue: DEFAULT_AREA_HEIGHT,
+        format: meters, read: (l) => l.height, patch: (_, height) => ({ height: Number(height.toFixed(2)) }),
+      },
     ],
     createDefault: (ctx) =>
       newAreaLight(
@@ -212,15 +242,32 @@ export const LIGHT_REGISTRY: Record<LightType, LightTypeSpec> = {
       castsShadow: false,
     },
     fields: [
-      { key: 'width', label: '轮廓宽度', min: 0.25, max: 3.0, step: 0.05, unit: '×', defaultValue: 1.0 },
-      { key: 'wrap', label: '边缘包裹', min: 0, max: 1, step: 0.02, unit: '', defaultValue: 0.45 },
+      {
+        key: 'width', label: '轮廓宽度倍率', min: 0.25, max: 3, step: 0.05, defaultValue: DEFAULT_RIM_WIDTH,
+        format: (v) => `${v.toFixed(2)}×`, read: (l) => l.width, patch: (_, width) => ({ width }),
+      },
+      {
+        key: 'wrap', label: '边缘包裹范围', min: 0, max: 1, step: 0.02, defaultValue: DEFAULT_RIM_WRAP,
+        format: (v) => `${Math.round(v * 100)}%`, read: (l) => l.wrap, patch: (_, wrap) => ({ wrap }),
+      },
     ],
     createDefault: () => newRimLight(undefined, 1.0),
   },
 }
 
-export const LIGHT_TYPE_LIST: readonly LightTypeSpec[] = LIGHT_TYPES.map((t) => LIGHT_REGISTRY[t])
+export const LIGHT_TYPE_LIST: readonly (typeof LIGHT_REGISTRY)[LightType][] = LIGHT_TYPES.map((t) => LIGHT_REGISTRY[t])
 
-export function getLightSpec(type: LightType): LightTypeSpec {
+export function getLightSpec<T extends LightType>(type: T): (typeof LIGHT_REGISTRY)[T] {
   return LIGHT_REGISTRY[type]
+}
+
+/** 将字段绑定到匹配的光源，面板只处理显示单位下的数值。 */
+export function lightInspectorFields<T extends LightType>(light: LightByType[T] & { type: T }) {
+  const type: T = light.type
+  const spec: LightTypeSpec<T> = LIGHT_REGISTRY[type]
+  return spec.fields.map(({ read, patch, ...field }) => ({
+    ...field,
+    value: read(light),
+    patch: (value: number) => patch(light, value),
+  }))
 }

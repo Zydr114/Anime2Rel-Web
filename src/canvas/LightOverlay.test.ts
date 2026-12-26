@@ -4,6 +4,7 @@ import { docToScreen, fitView, screenToDoc, type Point, type ViewTransform } fro
 import type { Vec3 } from '@/algo/sh'
 import { newAreaLight, newSpotLight } from '@/lighting/model'
 import {
+  dragTargetPlacement,
   MIN_HANDLE_SEPARATION,
   POSITION_HANDLE_RADIUS,
   projectCamPoint,
@@ -177,6 +178,30 @@ describe('LightOverlay 2D aim handle projection', () => {
         expect(recovered[1]).toBeCloseTo(c.dir[1], 3)
         expect(recovered[2]).toBeCloseTo(c.dir[2], 3)
       }
+    }
+  })
+
+  it('keeps the displayed handle under the pointer while the projected aim crosses the light', () => {
+    const view = fitView(doc, doc, 0.07)
+    const toScreen = (p: Point) => docToScreen(view, p)
+    const center = { x: 500, y: 400, depth: 0.5 }
+    for (const create of [newSpotLight, newAreaLight]) {
+      const light = create(center, [0, 0, -1], 1, 5)
+      const start = resolveLightPlacement(light, doc, fovDeg, PSEUDO_SCALE, toScreen, doc)
+      if (start?.kind !== 'position' || !start.target) throw new Error('Missing aim target')
+      const target = start.target
+      const moved = dragTargetPlacement(target, { x: 498, y: 400 }, doc)
+      expect(moved.at.x).toBeCloseTo(target.at.x - 2, 5)
+      expect(moved.at.y).toBeCloseTo(target.at.y, 5)
+      const direction = dragTargetAt(light, target.projectedAt, target.z, target.at, moved.at, view)
+      const released = resolveLightPlacement({ ...light, direction }, doc, fovDeg, PSEUDO_SCALE, toScreen, doc)
+      if (released?.kind !== 'position' || !released.target) throw new Error('Missing released target')
+      expect(Math.hypot(released.target.at.x - moved.at.x, released.target.at.y - moved.at.y)).toBeLessThan(3)
+      const outside = dragTargetPlacement(target, { x: -200, y: 1200 }, doc)
+      expect(outside.at.x).toBeGreaterThanOrEqual(TARGET_HIT_RADIUS)
+      expect(outside.at.y).toBeLessThanOrEqual(doc.height - TARGET_HIT_RADIUS)
+      expect(outside.projectedAt).toEqual({ x: -200, y: 1200 })
+      expect(outside.z).toBe(target.z)
     }
   })
 

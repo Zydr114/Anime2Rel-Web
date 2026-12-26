@@ -20,6 +20,7 @@ import {
   type Light,
   type LightingDoc,
 } from '@/lighting/model'
+import { getLightSpec } from '@/lighting/registry'
 import type { BackgroundRelightMode, FusionDoc } from './model'
 import { effectiveFusionLight, FUSION_LIGHTS, packFusionLight, type FusionLight } from './params'
 
@@ -94,7 +95,7 @@ function vec3Dist(a: Vec3, b: Vec3): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 }
 
-const affectsBg = (l: Light): boolean => l.enabled && l.type !== 'rim'
+const affectsBg = (l: Light): boolean => l.enabled && getLightSpec(l.type).capabilities.affectsBackground
 
 function toFusionLight(light: Light, size: Size, fovDeg: number, depthScale: DepthScale, referenceDistance: number): FusionLight {
   return packFusionLight(light, size, fovDeg, depthScale, referenceDistance, 1)
@@ -219,7 +220,7 @@ function computeDeltaWeight(curr: FusionLight, baseLights: readonly FusionLight[
 function selectShadowLights(lights: readonly BackgroundRelightLight[], at: Vec3): [number, number, number] {
   const scored: { index: number; score: number }[] = []
   lights.forEach((l, index) => {
-    if (l.typeTag === LIGHT_TYPE_TAG.rim || l.deltaWeight <= 0.02) return
+    if (l.deltaWeight <= 0.02) return
     const eff = effectiveFusionLight(l, at)
     const score = l.deltaWeight * luminance(eff.color)
     if (score > 1e-5) scored.push({ index, score })

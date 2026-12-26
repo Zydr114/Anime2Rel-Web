@@ -20,6 +20,7 @@ import { depthScaleFor, isMetricDepth } from '@/spatial/depthScale'
 import type { DepthResult } from '@/depth/protocol'
 import { waterActive } from '@/focus/model'
 import { effectiveLight } from '@/lighting/preview'
+import { getLightSpec } from '@/lighting/registry'
 import type { DocState } from '@/state/store'
 import type { ShadowMode } from './model'
 import { characterBox, characterDepth, characterGround, characterHeight, characterOutline, groundUV, layerUVToDoc } from './placement'
@@ -205,7 +206,7 @@ export function shadowParams({ doc, background, info, ambient, character, ground
   const enabledAll = doc.lighting.lights.filter((l) => l.enabled)
   const shadowCandidates = enabledAll
     .map((light, enabledIndex) => ({ light, enabledIndex }))
-    .filter(({ light }) => light.type !== 'rim')
+    .filter(({ light }) => getLightSpec(light.type).capabilities.castsShadow)
   const lights = shadowCandidates.map(({ light }) => effectiveLight(light, at, bg, fov, scale))
   const contribution = lights.map((l) => wrapDiffuse(dot(normal, l.direction), l.softness) * dot(l.color, LUMA))
   const bestContrib = contribution.length ? Math.max(...contribution) : 0
