@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalize, PSEUDO_SCALE, unproject } from '@/algo/camera'
+import { inverseDepth, normalize, PSEUDO_SCALE, unproject } from '@/algo/camera'
 import { kelvinToRgb, nearestKelvin } from '@/algo/kelvin'
 import { oklabImage } from '@/algo/oklab'
 import type { Vec3 } from '@/algo/sh'
@@ -404,6 +404,67 @@ describe('fusion parameters', () => {
       const mult = 1 + withSpot.relight * (ambientVal * withSpot.inverseReference[0] - 1)
       expect(mult).toBeCloseTo(1, 5)
       expect(withSpot.inverseReference[0]).toBeCloseTo(withoutSpot.inverseReference[0], 5)
+    }
+  })
+
+  it('has no exposure or highlight jump across UI intensity and distance steps for a narrow spotlight without ambient', () => {
+    const size = { width: 800, height: 600 }
+    const fovDeg = 60
+    const charDepth = 0.5
+    const deg = Math.PI / 180
+    const charCenterCam = unproject({ x: 400, y: 300 }, charDepth, size, fovDeg, PSEUDO_SCALE)
+    const base = {
+      fusion: { ...DEFAULT_FUSION, relight: { ...DEFAULT_FUSION.relight, specular: 0.5 } },
+      fovDeg,
+      size,
+      background: null,
+      stats: null,
+      ambient: undefined,
+      center: { x: 400, y: 300 },
+      bounds: { x0: 200, y0: 50, x1: 600, y1: 550 },
+      depth: charDepth,
+      depthScale: PSEUDO_SCALE,
+    }
+
+    const evalSpot = (intensity: number, lampDepth: number) => {
+      const spot: Light = {
+        ...newSpotLight({ x: 400, y: 300, depth: lampDepth }, [0, 0, -1], intensity, 2.5),
+        color: [1, 1, 1],
+        innerAngle: 3 * deg,
+        outerAngle: 5 * deg,
+      }
+      const p = fusionParams({ ...base, lighting: { lights: [spot], ambient: 0, analyzedFor: null } })
+      const direct = effectiveFusionLight(p.lights[0], charCenterCam).color[0]
+      // 与着色器一致：ratio = clamp(irradiance * inverseReference, 0, 4)，默认法线朝向相机 (0, 0, 1)
+      const ratio = Math.min(Math.max(direct * p.inverseReference[0], 0), 4)
+      const diffuseMult = 1 + p.relight * (ratio - 1)
+      const specScaled = direct * p.specular
+      const rimScaled = direct * p.rim
+      return { diffuseMult, specScaled, rimScaled, p }
+    }
+
+    // 1. 按 UI 强度步长 0.02 连续扫描 0.02..3.00（包含原跳变点 0.56 -> 0.58）
+    let prev = evalSpot(0.02, 0.55)
+    for (let step = 2; step <= 150; step++) {
+      const intensity = Number((step * 0.02).toFixed(2))
+      const cur = evalSpot(intensity, 0.55)
+      expect(Math.abs(cur.diffuseMult - prev.diffuseMult)).toBeLessThan(0.05)
+      expect(Math.abs(cur.specScaled - prev.specScaled)).toBeLessThan(0.1)
+      expect(Math.abs(cur.rimScaled - prev.rimScaled)).toBeLessThan(0.1)
+      expect(Number.isFinite(cur.p.specular)).toBe(true)
+      expect(Number.isFinite(cur.p.rim)).toBe(true)
+      prev = cur
+    }
+
+    // 2. 固定强度 0.58，按 UI 距离步长 0.02 m 连续扫描 0.50 m..1.62 m（包含原跳变点 1.52 m -> 1.54 m）
+    let prevDist = evalSpot(0.58, inverseDepth(0.5, PSEUDO_SCALE))
+    for (let m = 52; m <= 162; m += 2) {
+      const meters = m / 100
+      const cur = evalSpot(0.58, inverseDepth(meters, PSEUDO_SCALE))
+      expect(Math.abs(cur.diffuseMult - prevDist.diffuseMult)).toBeLessThan(0.05)
+      expect(Math.abs(cur.specScaled - prevDist.specScaled)).toBeLessThan(0.1)
+      expect(Math.abs(cur.rimScaled - prevDist.rimScaled)).toBeLessThan(0.1)
+      prevDist = cur
     }
   })
 })

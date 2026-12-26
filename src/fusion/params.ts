@@ -298,6 +298,8 @@ interface PlaneQuad {
 const REF_GRID = 7
 const SPOT_MAX_DEPTH = 7
 const SPOT_MIN_DEPTH = 2
+/** 参考照度分母的平滑正则化下限：避免零照度发散，同时不在低照度边界产生硬切换跳变 */
+const REF_REGULARIZATION = 1e-4
 
 function quadPoint(quad: PlaneQuad, u: number, v: number, z: number): Vec3 {
   return [quad.ox + u * quad.ux + v * quad.vx, quad.oy + u * quad.uy + v * quad.vy, z]
@@ -338,9 +340,14 @@ function cellConeStatus(
  *   既避免窄光斑扫过网格点时曝光跳变，也避免旋转后包围盒空白角落影响参考照度；
  * - area：在立绘局部坐标 (u, v) ∈ [0, 1]² 上做均匀网格采样。
  */
-function referenceFusionLight(light: FusionLight, at: Vec3, quad: PlaneQuad): { direction: Vec3; color: Vec3 } {
+function referenceFusionLight(
+  light: FusionLight,
+  at: Vec3,
+  quad: PlaneQuad,
+): { direction: Vec3; color: Vec3; peakColor: Vec3 } {
   if (light.typeTag !== LIGHT_TYPE_TAG.spot && light.typeTag !== LIGHT_TYPE_TAG.area) {
-    return effectiveFusionLight(light, at)
+    const eff = effectiveFusionLight(light, at)
+    return { ...eff, peakColor: eff.color }
   }
   let sumR = 0
   let sumG = 0
@@ -349,13 +356,20 @@ function referenceFusionLight(light: FusionLight, at: Vec3, quad: PlaneQuad): { 
   let dirY = 0
   let dirZ = 0
   let weightSum = 0
+  let peakLuma = 0
+  let peakColor: Vec3 = [0, 0, 0]
 
   const accumulateWeighted = (p: Vec3, areaWeight: number) => {
     const cand = effectiveFusionLight(light, p)
     sumR += cand.color[0] * areaWeight
     sumG += cand.color[1] * areaWeight
     sumB += cand.color[2] * areaWeight
-    const w = luminance(cand.color) * areaWeight
+    const candLuma = luminance(cand.color)
+    if (candLuma > peakLuma) {
+      peakLuma = candLuma
+      peakColor = cand.color
+    }
+    const w = candLuma * areaWeight
     if (w > 1e-12) {
       dirX += cand.direction[0] * w
       dirY += cand.direction[1] * w
@@ -419,26 +433,37 @@ function referenceFusionLight(light: FusionLight, at: Vec3, quad: PlaneQuad): { 
     }
 
     visit(0, 0, 1, 1, 0)
+
+    // 仅用于峰值照度估算（不参与面积积分）：补采光轴与立绘有向矩形平面的交点（钳制至局部 [0,1]²），
+    // 防止极近距离极窄光斑落在叶子采样点间隙导致 peakColor 抖动，且光锥完全未命中立绘时仍严格为 0
+    const dz = light.direction[2]
+    if (Math.abs(dz) > 1e-4) {
+      const t = (at[2] - light.position[2]) / dz
+      if (t > 0) {
+        const px = light.position[0] + light.direction[0] * t
+        const py = light.position[1] + light.direction[1] * t
+        const det = quad.ux * quad.vy - quad.uy * quad.vx
+        if (Math.abs(det) > 1e-12) {
+          const rx = px - quad.ox
+          const ry = py - quad.oy
+          const u = clamp((rx * quad.vy - ry * quad.vx) / det, 0, 1)
+          const v = clamp((quad.ux * ry - quad.uy * rx) / det, 0, 1)
+          const axisCand = effectiveFusionLight(light, quadPoint(quad, u, v, at[2]))
+          const axisLuma = luminance(axisCand.color)
+          if (axisLuma > peakLuma) {
+            peakLuma = axisLuma
+            peakColor = axisCand.color
+          }
+        }
+      }
+    }
   }
 
   const color: Vec3 = [sumR, sumG, sumB]
   if (weightSum > 1e-12) {
-    return { direction: normalize([dirX, dirY, dirZ]), color }
+    return { direction: normalize([dirX, dirY, dirZ]), color, peakColor }
   }
-  return { direction: effectiveFusionLight(light, at).direction, color }
-}
-
-/** 局部光源完全未命中立绘采样点时的稳定参考亮度回退（按距离衰减估算，不施加锥角/背向裁剪） */
-function fallbackReferenceLight(light: FusionLight, at: Vec3): { direction: Vec3; color: Vec3 } {
-  if (light.typeTag === LIGHT_TYPE_TAG.directional) {
-    return { direction: light.direction, color: light.color }
-  }
-  if (light.typeTag === LIGHT_TYPE_TAG.rim) {
-    return { direction: light.direction, color: [0, 0, 0] }
-  }
-  const v: Vec3 = [light.position[0] - at[0], light.position[1] - at[1], light.position[2] - at[2]]
-  const k = pointAttenuation(Math.hypot(...v), light.params[1])
-  return { direction: normalize(v), color: [light.color[0] * k, light.color[1] * k, light.color[2] * k] }
+  return { direction: effectiveFusionLight(light, at).direction, color, peakColor }
 }
 
 /** 计算一组参考光源 + 环境光在正面半球上的平均照度 S_ref */
@@ -515,18 +540,16 @@ export function fusionParams(input: FusionInputs): FusionParams {
   const diffuseLights = lights.filter((l) => l.typeTag !== LIGHT_TYPE_TAG.rim)
   const hasDiffuseLights = diffuseLights.some((l) => luminance(l.color) > 1e-6)
   const refSamples = diffuseLights.map((l) => ({ ...referenceFusionLight(l, at, charQuad), softness: l.params[0] }))
-  let reference = hemisphereReference(ambient, refSamples, rl.style, cel)
-  let refLuma = luminance(reference)
-  // 若存在激活的非轮廓光源，但采样点均落在锥外/背面，则回退到无裁剪的距离参考亮度，避免重光照意外关闭或分母发散
-  if (refLuma <= 1e-4 && hasDiffuseLights) {
-    const fallbackSamples = diffuseLights.map((l) => ({ ...fallbackReferenceLight(l, at), softness: l.params[0] }))
-    reference = hemisphereReference(ambient, fallbackSamples, rl.style, cel)
-    refLuma = luminance(reference)
-  }
+  const reference = hemisphereReference(ambient, refSamples, rl.style, cel)
+  const refLuma = luminance(reference)
+  // 「是否启用重光照」与「归一化分母正则化」分离：保留面积积分并用平滑正则化避免零照度发散或阈值硬切换跳变
+  const lit = refLuma > 1e-4 || hasDiffuseLights
   // 某个通道几乎没有光时不放大该通道的比值
   const floor = Math.max(...reference) * 0.05
-  const inverseReference = reference.map((v) => 1 / Math.max(v, floor, 1e-6)) as Vec3
-  const lit = refLuma > 1e-4 || hasDiffuseLights
+  const inverseReference = reference.map((v) => 1 / Math.hypot(Math.max(v, floor), REF_REGULARIZATION)) as Vec3
+  // 轮廓光与高光系数同样平滑正则化：结合实际命中立绘的峰值照度（未命中时为 0，不影响已有环境光曝光），避免窄光斑下高光爆炸或阈值跳变
+  const hitPeakLuma = refSamples.reduce((sum, s) => sum + luminance(s.peakColor), 0)
+  const rimSpecRef = Math.hypot(Math.max(refLuma, hitPeakLuma * 0.25), REF_REGULARIZATION)
 
   return {
     cat,
@@ -544,9 +567,9 @@ export function fusionParams(input: FusionInputs): FusionParams {
     lights,
     plane: { k: planeK, depth: D },
     referenceDistance,
-    rim: lit && refLuma > 1e-6 ? rl.rim / refLuma : 0,
+    rim: lit ? rl.rim / rimSpecRef : 0,
     standaloneRim: 1 / Math.max(refLuma, 0.25),
-    specular: lit && refLuma > 1e-6 ? rl.specular / refLuma : 0,
+    specular: lit ? rl.specular / rimSpecRef : 0,
     mid: tone.ys[1] ** 3,
 
     lightWrap: edge.lightWrap,

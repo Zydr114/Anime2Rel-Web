@@ -11,9 +11,29 @@ import { getLightSpec } from '@/lighting/registry'
 const INSIDE_MARGIN = 0.12
 const EDGE_INSET = 24
 const MAX_TARGET_SCREEN_DIST = 180
+const VIEWPORT_MARGIN = 6
+
+/** 2D 位置手柄基础半径（选中态为 +2）与目标手柄尺寸/命中半径，与 LightOverlay 共用 */
+export const POSITION_HANDLE_RADIUS = 10
+export const TARGET_HANDLE_SIZE = 7
+export const TARGET_HIT_RADIUS = TARGET_HANDLE_SIZE + 4
+/** 选中态位置手柄与目标手柄不重叠所需的最小中心距 */
+export const MIN_HANDLE_SEPARATION = POSITION_HANDLE_RADIUS + 2 + TARGET_HIT_RADIUS + 4
+const OFFSET_HANDLE_DIST = 34
+
+export interface TargetHandlePlacement {
+  /** 目标手柄在屏幕上的显示与命中位置（始终位于视口内且与位置手柄分离） */
+  at: Point
+  /** 真实三维目标点在屏幕上的投影坐标（作为拖拽反投影的基准点，偏移显示时与 at 解耦） */
+  projectedAt: Point
+  /** 真实三维目标点的相机空间轴向距离 z（正数） */
+  z: number
+  /** 是否因共线或贴近视口边缘空间不足而启用了偏移显示 */
+  offset: boolean
+}
 
 export type LightPlacement =
-  | { kind: 'position'; at: Point; target?: { at: Point; z: number } }
+  | { kind: 'position'; at: Point; target?: TargetHandlePlacement }
   | { kind: 'direction'; at: Point }
   | { kind: 'edge'; at: Point; angle: number }
   | null
@@ -30,6 +50,63 @@ export function projectCamPoint(pt: Vec3, doc: Size, fovDeg: number): Point | nu
   return rayToPixel(pt, doc, fovDeg)
 }
 
+interface ScreenBox {
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+}
+
+function safeViewportBox(viewport: Size): ScreenBox {
+  const pad = TARGET_HIT_RADIUS + VIEWPORT_MARGIN
+  const minX = Math.min(pad, viewport.width * 0.5)
+  const maxX = Math.max(minX, viewport.width - pad)
+  const minY = Math.min(pad, viewport.height * 0.5)
+  const maxY = Math.max(minY, viewport.height - pad)
+  return { minX, maxX, minY, maxY }
+}
+
+function insideBox(p: Point, box: ScreenBox): boolean {
+  return p.x >= box.minX - 1e-3 && p.x <= box.maxX + 1e-3 && p.y >= box.minY - 1e-3 && p.y <= box.maxY + 1e-3
+}
+
+/** 求从 origin 沿单位方向 (ux, uy) 到达矩形 box 边界的最大正向距离。 */
+function rayBoxExitDistance(origin: Point, ux: number, uy: number, box: ScreenBox): number {
+  let avail = Infinity
+  if (ux > 1e-9) avail = Math.min(avail, (box.maxX - origin.x) / ux)
+  else if (ux < -1e-9) avail = Math.min(avail, (box.minX - origin.x) / ux)
+  if (uy > 1e-9) avail = Math.min(avail, (box.maxY - origin.y) / uy)
+  else if (uy < -1e-9) avail = Math.min(avail, (box.minY - origin.y) / uy)
+  return Math.max(0, avail)
+}
+
+/** 在视口安全区域内为偏移显示的目标手柄选取一个与灯位置手柄不重叠的屏幕位置。 */
+function pickOffsetDisplayAt(at: Point, prefX: number, prefY: number, box: ScreenBox | null): Point {
+  const dirs: [number, number][] = []
+  const angles = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, (3 * Math.PI) / 4, (-3 * Math.PI) / 4, Math.PI]
+  const baseAngle = Math.atan2(prefY, prefX)
+  for (const da of angles) {
+    dirs.push([Math.cos(baseAngle + da), Math.sin(baseAngle + da)])
+  }
+  if (box) {
+    const cx = (box.minX + box.maxX) * 0.5 - at.x
+    const cy = (box.minY + box.maxY) * 0.5 - at.y
+    const cl = Math.hypot(cx, cy)
+    if (cl > 1e-4) dirs.push([cx / cl, cy / cl])
+  }
+  for (const [dx, dy] of dirs) {
+    const cand: Point = { x: at.x + dx * OFFSET_HANDLE_DIST, y: at.y + dy * OFFSET_HANDLE_DIST }
+    if (!box || insideBox(cand, box)) return cand
+  }
+  const fallbackDir = dirs[dirs.length - 1]
+  const raw = { x: at.x + fallbackDir[0] * OFFSET_HANDLE_DIST, y: at.y + fallbackDir[1] * OFFSET_HANDLE_DIST }
+  if (!box) return raw
+  return {
+    x: Math.min(box.maxX, Math.max(box.minX, raw.x)),
+    y: Math.min(box.maxY, Math.max(box.minY, raw.y)),
+  }
+}
+
 /** 计算单盏光源在 2D 视口中的手柄与（若有）瞄准目标手柄位置。 */
 export function resolveLightPlacement(
   light: Light,
@@ -37,6 +114,7 @@ export function resolveLightPlacement(
   fovDeg: number,
   scale: DepthScale,
   toScreen: (p: Point) => Point,
+  viewport?: Size,
 ): LightPlacement {
   if (hasLightPosition(light)) {
     const at = toScreen(light.position)
@@ -51,7 +129,7 @@ export function resolveLightPlacement(
         const maxForward = Math.max((z0 - minZ) * 0.85, 0) / light.direction[2]
         aimDist = Math.min(aimDist, maxForward)
       }
-      // 2. 同时限制投影后手柄到灯的屏幕/文档距离，避免手柄飞出视口，同时保持同一三维点无损反投影
+      // 2. 同时限制投影后手柄到灯的屏幕/文档距离以及视口内可用射线长度，避免手柄飞出视口
       const f = focalLength(doc.width, doc.height, fovDeg)
       const vx = (f * (light.direction[0] * z0 + origin[0] * light.direction[2])) / z0
       const vy = (-f * (light.direction[1] * z0 + origin[1] * light.direction[2])) / z0
@@ -59,12 +137,23 @@ export function resolveLightPlacement(
       const s0 = toScreen({ x: 0, y: 0 })
       const s1 = toScreen({ x: 1, y: 0 })
       const viewScale = Math.hypot(s1.x - s0.x, s1.y - s0.y) || 1
-      const maxDocDist = Math.min(Math.min(doc.width, doc.height) * 0.3, MAX_TARGET_SCREEN_DIST / viewScale)
+      const vpBox = viewport && viewport.width > 0 && viewport.height > 0 ? safeViewportBox(viewport) : null
+
+      let maxScreenDist = Math.min(Math.min(doc.width, doc.height) * 0.3 * viewScale, MAX_TARGET_SCREEN_DIST)
+      if (vpBox && vLen > 1e-6) {
+        const avail = rayBoxExitDistance(at, vx / vLen, vy / vLen, vpBox)
+        // 若视口内沿投影方向的可用长度足以分开放置两个手柄，则直接缩短三维向量；否则保持精确三维投影并切换到偏移显示
+        if (avail >= MIN_HANDLE_SEPARATION) {
+          maxScreenDist = Math.min(maxScreenDist, avail)
+        }
+      }
+      const maxDocDist = maxScreenDist / viewScale
       const denom = vLen + maxDocDist * light.direction[2]
       if (denom > 1e-9) {
         const maxVisDist = (maxDocDist * z0) / denom
         if (maxVisDist > 0) aimDist = Math.min(aimDist, maxVisDist)
       }
+
       if (aimDist > 1e-4) {
         const targetCam: Vec3 = [
           origin[0] + light.direction[0] * aimDist,
@@ -73,17 +162,28 @@ export function resolveLightPlacement(
         ]
         const targetDoc = projectCamPoint(targetCam, doc, fovDeg)
         if (targetDoc) {
-          return { kind: 'position', at, target: { at: toScreen(targetDoc), z: -targetCam[2] } }
+          const projectedAt = toScreen(targetDoc)
+          const projDist = Math.hypot(projectedAt.x - at.x, projectedAt.y - at.y)
+          const needsOffset = projDist < MIN_HANDLE_SEPARATION || (vpBox !== null && !insideBox(projectedAt, vpBox))
+          const prefX = vLen > 1e-4 ? vx / vLen : Math.SQRT1_2
+          const prefY = vLen > 1e-4 ? vy / vLen : -Math.SQRT1_2
+          const displayAt = needsOffset ? pickOffsetDisplayAt(at, prefX, prefY, vpBox) : projectedAt
+          return {
+            kind: 'position',
+            at,
+            target: { at: displayAt, projectedAt, z: -targetCam[2], offset: needsOffset },
+          }
         }
       }
       // 极端退化兜底（z0 <= 0 等非物理输入）
       const dx = light.direction[0]
       const dy = -light.direction[1]
       const len = Math.hypot(dx, dy) || 1
+      const fallbackAt = pickOffsetDisplayAt(at, dx / len, dy / len, vpBox)
       return {
         kind: 'position',
         at,
-        target: { at: { x: at.x + (dx / len) * 56, y: at.y + (dy / len) * 56 }, z: Math.max(z0, 0.05) },
+        target: { at: fallbackAt, projectedAt: fallbackAt, z: Math.max(z0, 0.05), offset: true },
       }
     }
     return { kind: 'position', at }

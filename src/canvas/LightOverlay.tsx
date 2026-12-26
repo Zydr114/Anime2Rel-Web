@@ -7,7 +7,7 @@
 import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { inverseDepth, normalize, pixelToRay, sceneDepth, unproject } from '@/algo/camera'
 import { linearToHex } from '@/algo/color'
-import { clamp, docToScreen, screenToDoc, type Point, type ViewTransform } from '@/algo/geometry'
+import { clamp, docToScreen, screenToDoc, type Point, type Size, type ViewTransform } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
 import { hasLightPosition, MAX_LIGHT_DEPTH, MAX_LIGHTS, newLightAt, type Light } from '@/lighting/model'
 import { pickColor, sampleDepth } from '@/lighting/sampling'
@@ -16,10 +16,16 @@ import { getDepthResult } from '@/state/depth'
 import { useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
-import { resolveLightPlacement, unprojectAtZ } from './lightPlacement'
+import {
+  POSITION_HANDLE_RADIUS,
+  resolveLightPlacement,
+  TARGET_HANDLE_SIZE,
+  TARGET_HIT_RADIUS,
+  unprojectAtZ,
+} from './lightPlacement'
 
-const HANDLE = 10
-const TARGET_HANDLE = 7
+const HANDLE = POSITION_HANDLE_RADIUS
+const TARGET_HANDLE = TARGET_HANDLE_SIZE
 const ALT_DEPTH_SPEED = 0.005
 
 interface ActiveDrag {
@@ -40,9 +46,10 @@ interface ActiveDrag {
 
 export interface LightOverlayProps {
   view: ViewTransform
+  viewport?: Size
 }
 
-export function LightOverlay({ view }: LightOverlayProps) {
+export function LightOverlay({ view, viewport }: LightOverlayProps) {
   const doc = useApp((s) => s.doc)
   const selectedId = useLighting((s) => s.selectedId)
   const tool = useLighting((s) => s.tool)
@@ -209,7 +216,7 @@ export function LightOverlay({ view }: LightOverlayProps) {
         />
       )}
       {doc.lighting.lights.map((light) => {
-        const place = resolveLightPlacement(light, bg, doc.scene.fovDeg, scale, toScreen)
+        const place = resolveLightPlacement(light, bg, doc.scene.fovDeg, scale, toScreen, viewport)
         if (!place) return null
         const active = light.id === selectedId
         const color = linearToHex(light.color)
@@ -245,57 +252,22 @@ export function LightOverlay({ view }: LightOverlayProps) {
         }
 
         const target = place.kind === 'position' ? place.target : undefined
-        const aimAngle = target ? (Math.atan2(target.at.y - place.at.y, target.at.x - place.at.x) * 180) / Math.PI : 0
+        const aimRef = target && Math.hypot(target.projectedAt.x - place.at.x, target.projectedAt.y - place.at.y) > 1e-3 ? target.projectedAt : target?.at
+        const aimAngle = aimRef ? (Math.atan2(aimRef.y - place.at.y, aimRef.x - place.at.x) * 180) / Math.PI : 0
 
         return (
           <g key={light.id}>
             {target && (
-              <>
-                <line
-                  x1={place.at.x}
-                  y1={place.at.y}
-                  x2={target.at.x}
-                  y2={target.at.y}
-                  stroke={color}
-                  strokeWidth={active ? 2 : 1.4}
-                  strokeDasharray="5 4"
-                  opacity={light.enabled ? (active ? 0.9 : 0.55) : 0.25}
-                />
-                <g
-                  transform={`translate(${target.at.x} ${target.at.y})`}
-                  opacity={light.enabled ? 1 : 0.4}
-                  style={{ pointerEvents: 'auto', cursor: 'crosshair' }}
-                  onPointerDown={(e) => onDown(e, light, 'target', target.at, depth, target.z)}
-                  onPointerMove={onMove}
-                  onPointerUp={onUp}
-                  onPointerCancel={onUp}
-                >
-                  <circle r={TARGET_HANDLE + 4} fill="transparent" />
-                  {light.type === 'spot' ? (
-                    <rect
-                      x={-TARGET_HANDLE / 2}
-                      y={-TARGET_HANDLE / 2}
-                      width={TARGET_HANDLE}
-                      height={TARGET_HANDLE}
-                      transform="rotate(45)"
-                      fill={color}
-                      stroke={stroke}
-                      strokeWidth={1.5}
-                    />
-                  ) : (
-                    <rect
-                      x={-TARGET_HANDLE / 2}
-                      y={-TARGET_HANDLE / 2}
-                      width={TARGET_HANDLE}
-                      height={TARGET_HANDLE}
-                      rx={1.5}
-                      fill={color}
-                      stroke={stroke}
-                      strokeWidth={1.5}
-                    />
-                  )}
-                </g>
-              </>
+              <line
+                x1={place.at.x}
+                y1={place.at.y}
+                x2={target.at.x}
+                y2={target.at.y}
+                stroke={color}
+                strokeWidth={active ? 2 : 1.4}
+                strokeDasharray={target.offset ? '3 3' : '5 4'}
+                opacity={light.enabled ? (active ? 0.9 : 0.55) : 0.25}
+              />
             )}
             <g transform={`translate(${place.at.x} ${place.at.y})`} {...common}>
               {active && <circle r={r + 10} fill="none" stroke="#fff" strokeOpacity={0.55} strokeDasharray="4 3" />}
@@ -347,6 +319,42 @@ export function LightOverlay({ view }: LightOverlayProps) {
               )}
               <circle r={r} fill={color} stroke={stroke} strokeWidth={active ? 2.5 : 1.6} />
             </g>
+            {target && (
+              <g
+                transform={`translate(${target.at.x} ${target.at.y})`}
+                opacity={light.enabled ? 1 : 0.4}
+                style={{ pointerEvents: 'auto', cursor: 'crosshair' }}
+                onPointerDown={(e) => onDown(e, light, 'target', target.projectedAt, depth, target.z)}
+                onPointerMove={onMove}
+                onPointerUp={onUp}
+                onPointerCancel={onUp}
+              >
+                <circle r={TARGET_HIT_RADIUS} fill="transparent" />
+                {light.type === 'spot' ? (
+                  <rect
+                    x={-TARGET_HANDLE / 2}
+                    y={-TARGET_HANDLE / 2}
+                    width={TARGET_HANDLE}
+                    height={TARGET_HANDLE}
+                    transform="rotate(45)"
+                    fill={color}
+                    stroke={stroke}
+                    strokeWidth={1.5}
+                  />
+                ) : (
+                  <rect
+                    x={-TARGET_HANDLE / 2}
+                    y={-TARGET_HANDLE / 2}
+                    width={TARGET_HANDLE}
+                    height={TARGET_HANDLE}
+                    rx={1.5}
+                    fill={color}
+                    stroke={stroke}
+                    strokeWidth={1.5}
+                  />
+                )}
+              </g>
+            )}
           </g>
         )
       })}

@@ -961,7 +961,7 @@ export function StageCanvas() {
       )}
 
       {/* 「融合」页面专属 2D 光源编辑器（以相机为基准平滑拖拽） */}
-      {pane === 'fusion' && viewMode === 'composite' && <LightOverlay view={view} />}
+      {pane === 'fusion' && viewMode === 'composite' && <LightOverlay view={view} viewport={viewport} />}
 
       {/* 「后期 → 调色 → 局部」页面专属局部调整蒙版画布控件（椭圆 / 线性渐变 / 画笔） */}
       {pane === 'post' && postTab === 'grade' && gradeTab === 'local' && viewMode === 'composite' && (
