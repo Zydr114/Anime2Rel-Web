@@ -16,7 +16,7 @@ import { getDepthResult } from '@/state/depth'
 import { useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
-import { resolveLightPlacement } from './lightPlacement'
+import { resolveLightPlacement, unprojectAtZ } from './lightPlacement'
 
 const HANDLE = 10
 const TARGET_HANDLE = 7
@@ -30,6 +30,8 @@ interface ActiveDrag {
   offset: Point
   /** 空间光源固定深度（相机空间参考，不随背景深度突变） */
   fixedDepth: number
+  /** 瞄准目标手柄保存的相机空间轴向距离 z（不套用光源逆深度存储范围，避免远端钳制丢失纵深） */
+  targetZ: number
   /** Alt 推拉距离时的基准 Y 与距离（米） */
   alt: boolean
   altStartY: number
@@ -100,6 +102,7 @@ export function LightOverlay({ view }: LightOverlayProps) {
     kind: 'position' | 'direction' | 'target' | 'edge',
     handleAt: Point,
     fixedDepth: number,
+    targetZ = 0,
   ) => {
     if (e.button !== 0) return
     e.stopPropagation()
@@ -116,6 +119,7 @@ export function LightOverlay({ view }: LightOverlayProps) {
       kind,
       offset: { x: handleAt.x - ptr.x, y: handleAt.y - ptr.y },
       fixedDepth,
+      targetZ,
       alt: e.altKey,
       altStartY: e.clientY,
       altStartMeters: sceneDepth(fixedDepth, curScale),
@@ -149,7 +153,7 @@ export function LightOverlay({ view }: LightOverlayProps) {
 
     if (d.kind === 'target') {
       const origin = unproject(light.position, light.position.depth, stBg, app.doc.scene.fovDeg, curScale)
-      const targetPt = unproject(docPt, d.fixedDepth, stBg, app.doc.scene.fovDeg, curScale)
+      const targetPt = unprojectAtZ(docPt, d.targetZ, stBg, app.doc.scene.fovDeg)
       const dir: Vec3 = [targetPt[0] - origin[0], targetPt[1] - origin[1], targetPt[2] - origin[2]]
       if (Math.hypot(...dir) > 1e-4) {
         app.updateLight(d.lightId, { direction: normalize(dir) }, false)
@@ -261,7 +265,7 @@ export function LightOverlay({ view }: LightOverlayProps) {
                   transform={`translate(${target.at.x} ${target.at.y})`}
                   opacity={light.enabled ? 1 : 0.4}
                   style={{ pointerEvents: 'auto', cursor: 'crosshair' }}
-                  onPointerDown={(e) => onDown(e, light, 'target', target.at, target.depth)}
+                  onPointerDown={(e) => onDown(e, light, 'target', target.at, depth, target.z)}
                   onPointerMove={onMove}
                   onPointerUp={onUp}
                   onPointerCancel={onUp}

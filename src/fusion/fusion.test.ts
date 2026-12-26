@@ -17,7 +17,7 @@ import { initialDoc, type DocState } from '@/state/store'
 import { DEFAULT_FUSION } from './model'
 import { characterNormals, inflateNormals, lineArtMask, RIM_DIST_RANGE, RIM_WIDTH, rimMap } from './normals'
 import { effectiveFusionLight, fusionParams, packFusionLight, toneCurve } from './params'
-import { characterDepth, characterGround } from './placement'
+import { characterBox, characterDepth, characterGround } from './placement'
 import { ROW_BINS, type CharacterInfo } from './protocol'
 import { shadowParams } from './shadow'
 import { labStats, noiseSigma, whitePoint, type LabStats } from './stats'
@@ -314,6 +314,97 @@ describe('fusion parameters', () => {
     expect(withSpot.inverseReference[0]).toBeCloseTo(withoutSpot.inverseReference[0], 6)
     expect(withSpot.inverseReference[1]).toBeCloseTo(withoutSpot.inverseReference[1], 6)
     expect(withSpot.inverseReference[2]).toBeCloseTo(withoutSpot.inverseReference[2], 6)
+  })
+
+  it('keeps outside-cone exposure stable when a narrow spotlight sweeps across grid points', () => {
+    const ambientVal = 0.03
+    const ambient = new Array<number>(27).fill(0)
+    // 恒定环境光（evalSh L0 系数：c0 * 0.282095 = ambientVal）
+    for (let c = 0; c < 3; c++) ambient[c] = ambientVal / 0.282095
+    const size = { width: 800, height: 600 }
+    const fovDeg = 60
+    const depth = 0.5
+    const base = {
+      fusion: DEFAULT_FUSION,
+      fovDeg,
+      size,
+      background: null,
+      stats: null,
+      ambient,
+      center: { x: 400, y: 300 },
+      bounds: { x0: 200, y0: 50, x1: 600, y1: 550 },
+      depth,
+      depthScale: PSEUDO_SCALE,
+    }
+    const deg = Math.PI / 180
+    const lampPos = { x: 400, y: 300, depth: 0.55 }
+    const lampCam = unproject(lampPos, lampPos.depth, size, fovDeg, PSEUDO_SCALE)
+    const multipliers: number[] = []
+    for (const aimX of [400, 402, 403, 404, 405, 406, 408]) {
+      const targetCam = unproject({ x: aimX, y: 300 }, depth, size, fovDeg, PSEUDO_SCALE)
+      const dir = normalize([targetCam[0] - lampCam[0], targetCam[1] - lampCam[1], targetCam[2] - lampCam[2]])
+      const spot: Light = {
+        ...newSpotLight(lampPos, dir, 2.0, 2.5),
+        color: [1, 1, 1],
+        innerAngle: 3 * deg,
+        outerAngle: 5 * deg,
+      }
+      const p = fusionParams({ ...base, lighting: { lights: [spot], ambient: 1, analyzedFor: null } })
+      // 光锥外仅受恒定环境光照亮，漫反射倍率 = 1 + relight * (ambientVal * inverseReference[0] - 1)
+      const mult = 1 + p.relight * (ambientVal * p.inverseReference[0] - 1)
+      multipliers.push(mult)
+      expect(mult).toBeGreaterThan(0.99)
+      expect(mult).toBeLessThanOrEqual(1.0)
+    }
+    const spread = Math.max(...multipliers) - Math.min(...multipliers)
+    expect(spread).toBeLessThan(0.002)
+  })
+
+  it('ignores empty AABB corners of a rotated character when computing spotlight reference exposure', () => {
+    const ambientVal = 0.2
+    const ambient = new Array<number>(27).fill(0)
+    for (let c = 0; c < 3; c++) ambient[c] = ambientVal / 0.282095
+    const size = { width: 800, height: 600 }
+    const fovDeg = 60
+    const depth = 0.5
+    const deg = Math.PI / 180
+    const lampPos = { x: 480, y: 380, depth: 0.85 }
+    const lampCam = unproject(lampPos, lampPos.depth, size, fovDeg, PSEUDO_SCALE)
+    const rayDir = normalize(lampCam)
+    const spot: Light = {
+      ...newSpotLight(lampPos, rayDir, 2.0, 2.5),
+      color: [1, 1, 1],
+      innerAngle: 3 * deg,
+      outerAngle: 5 * deg,
+    }
+
+    for (const rotation of [0, Math.PI / 4]) {
+      const doc: DocState = {
+        ...initialDoc,
+        background: { id: 'bg', name: 'bg', width: size.width, height: size.height, sourceWidth: size.width, sourceHeight: size.height, hasTransparency: false },
+        character: { id: 'ch', name: 'ch', width: 100, height: 200, sourceWidth: 100, sourceHeight: 200, hasTransparency: true },
+        charTransform: { x: 400, y: 300, scale: 1, rotation, flipX: false },
+      }
+      const corners = characterBox(doc)
+      expect(corners).toHaveLength(4)
+      const base = {
+        fusion: DEFAULT_FUSION,
+        fovDeg,
+        size,
+        background: null,
+        stats: null,
+        ambient,
+        center: { x: 400, y: 300 },
+        box: [corners[0], corners[1], corners[2], corners[3]] as const,
+        depth,
+        depthScale: PSEUDO_SCALE,
+      }
+      const withoutSpot = fusionParams({ ...base, lighting: { lights: [], ambient: 1, analyzedFor: null } })
+      const withSpot = fusionParams({ ...base, lighting: { lights: [spot], ambient: 1, analyzedFor: null } })
+      const mult = 1 + withSpot.relight * (ambientVal * withSpot.inverseReference[0] - 1)
+      expect(mult).toBeCloseTo(1, 5)
+      expect(withSpot.inverseReference[0]).toBeCloseTo(withoutSpot.inverseReference[0], 5)
+    }
   })
 })
 

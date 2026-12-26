@@ -171,29 +171,88 @@ export function applyFog(u: AtmosphereUniforms, input: FogInput): Vec3Node {
             const far = length(P)
             const t0 = dot(P, dir)
             const r = far.mul(LAMP_CORE)
-            const c = sqrt(max(r.mul(r).add(max(dot(P, P).sub(t0.mul(t0)), 0)), 1e-6))
-            const u0 = atan(s.sub(t0).div(c))
-            const u1 = atan(distance.sub(t0).div(c))
-            const glow = far.mul(r).div(c).mul(u1.sub(u0))
+            const h2 = max(dot(P, P).sub(t0.mul(t0)), 0)
+            const c = sqrt(max(r.mul(r).add(h2), 1e-6))
             If(head.x.lessThan(1.5), () => {
               // 全向点光源：单次闭式积分
+              const u0 = atan(s.sub(t0).div(c))
+              const u1 = atan(distance.sub(t0).div(c))
+              const glow = far.mul(r).div(c).mul(u1.sub(u0))
               const reach = exp(sigma.negate().mul(min(max(t0.sub(s), 0), span)))
               scatter.addAssign(color.mul(sigma.mul(glow).mul(reach)))
             }).Else(() => {
-              // 聚光灯 / 面光源：按等角变量 u = atan((t − t0) / c) 在雾段 [s, distance] 上分段采样方向衰减与消光，
-              // 覆盖最近点 t0 在锥外但视线在更远处进入光锥的情况
-              let dirWeighted: FloatNode = float(0)
-              for (let k = 0; k < DIR_FOG_SAMPLES; k++) {
-                const uk = mix(u0, u1, (k + 0.5) / DIR_FOG_SAMPLES)
-                const tk = min(max(t0.add(c.mul(tan(uk))), s), distance)
-                const delta = dir.mul(tk).sub(P)
-                const dLen = length(delta)
-                const fromLight = select(dLen.greaterThan(1e-3), delta.div(max(dLen, 1e-4)), dir.negate())
-                const attenK = localLightDirectionalAtten(head.x, lightDir, fromLight, p0, p1)
-                const reachK = exp(sigma.negate().mul(max(tk.sub(s), 0)))
-                dirWeighted = dirWeighted.add(attenK.mul(reachK))
-              }
-              scatter.addAssign(color.mul(sigma.mul(glow).mul(dirWeighted.div(DIR_FOG_SAMPLES))))
+              // 聚光灯先解析求视线与外锥的相交区间 [tauA, tauB]（以 τ = t − t0 避免浮点抵消），再在有效区间内等角积分；
+              // 面光源在雾段 [s, distance] 上分段采样方向衰减与消光
+              const tauA = s.sub(t0).toVar()
+              const tauB = distance.sub(t0).toVar()
+              If(head.x.lessThan(2.5), () => {
+                const dl = dot(dir, lightDir)
+                const pl = dot(P, lightDir)
+                const qL = t0.mul(dl).sub(pl)
+                If(dl.greaterThan(1e-6), () => {
+                  tauA.assign(max(tauA, qL.negate().div(dl)))
+                }).ElseIf(dl.lessThan(-1e-6), () => {
+                  tauB.assign(min(tauB, qL.negate().div(dl)))
+                }).Else(() => {
+                  If(qL.lessThan(0), () => {
+                    tauA.assign(tauB)
+                  })
+                })
+                If(tauA.lessThan(tauB), () => {
+                  const kCos = max(p1, 0)
+                  const k2 = kCos.mul(kCos)
+                  const A = dl.mul(dl).sub(k2)
+                  const B = dl.mul(qL)
+                  const C = qL.mul(qL).sub(k2.mul(h2))
+                  If(A.lessThan(-1e-7), () => {
+                    const disc = k2.mul(qL.mul(qL).add(A.mul(h2)))
+                    If(disc.lessThanEqual(0), () => {
+                      tauA.assign(tauB)
+                    }).Else(() => {
+                      const sq = sqrt(disc)
+                      tauA.assign(max(tauA, B.negate().add(sq).div(A)))
+                      tauB.assign(min(tauB, B.negate().sub(sq).div(A)))
+                    })
+                  }).ElseIf(A.greaterThan(1e-7), () => {
+                    const disc = k2.mul(qL.mul(qL).add(A.mul(h2)))
+                    If(disc.greaterThan(0), () => {
+                      const sq = sqrt(disc)
+                      If(dl.greaterThan(0), () => {
+                        tauA.assign(max(tauA, B.negate().add(sq).div(A)))
+                      }).Else(() => {
+                        tauB.assign(min(tauB, B.negate().sub(sq).div(A)))
+                      })
+                    })
+                  }).ElseIf(B.greaterThan(1e-7), () => {
+                    tauA.assign(max(tauA, C.negate().div(B.mul(2))))
+                  }).ElseIf(B.lessThan(-1e-7), () => {
+                    tauB.assign(min(tauB, C.negate().div(B.mul(2))))
+                  }).Else(() => {
+                    If(C.lessThan(0), () => {
+                      tauA.assign(tauB)
+                    })
+                  })
+                })
+              })
+              If(tauA.lessThan(tauB), () => {
+                const uA = atan(tauA.div(c))
+                const uB = atan(tauB.div(c))
+                const glowSub = far.mul(r).div(c).mul(uB.sub(uA))
+                const tMin = t0.add(tauA)
+                const tMax = t0.add(tauB)
+                let dirWeighted: FloatNode = float(0)
+                for (let k = 0; k < DIR_FOG_SAMPLES; k++) {
+                  const uk = mix(uA, uB, (k + 0.5) / DIR_FOG_SAMPLES)
+                  const tk = min(max(t0.add(c.mul(tan(uk))), tMin), tMax)
+                  const delta = dir.mul(tk).sub(P)
+                  const dLen = length(delta)
+                  const fromLight = select(dLen.greaterThan(1e-3), delta.div(max(dLen, 1e-4)), dir.negate())
+                  const attenK = localLightDirectionalAtten(head.x, lightDir, fromLight, p0, p1)
+                  const reachK = exp(sigma.negate().mul(max(tk.sub(s), 0)))
+                  dirWeighted = dirWeighted.add(attenK.mul(reachK))
+                }
+                scatter.addAssign(color.mul(sigma.mul(glowSub).mul(dirWeighted.div(DIR_FOG_SAMPLES))))
+              })
             })
           })
         })

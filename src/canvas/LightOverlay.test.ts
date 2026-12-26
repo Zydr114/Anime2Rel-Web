@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { normalize, PSEUDO_SCALE, unproject } from '@/algo/camera'
 import type { Vec3 } from '@/algo/sh'
 import { newAreaLight, newSpotLight } from '@/lighting/model'
-import { projectCamPoint, resolveLightPlacement } from './lightPlacement'
+import { projectCamPoint, resolveLightPlacement, unprojectAtZ } from './lightPlacement'
 
 const doc = { width: 1000, height: 800 }
 const fovDeg = 55
@@ -27,10 +27,12 @@ describe('LightOverlay 2D aim handle projection', () => {
     for (const light of [spot, area]) {
       const place = resolveLightPlacement(light, doc, fovDeg, PSEUDO_SCALE, identityScreen)
       expect(place?.kind).toBe('position')
-      if (place?.kind !== 'position' || !place.target) continue
+      if (place?.kind !== 'position') continue
+      expect(place.target).toBeDefined()
+      const target = place.target!
 
       const origin = unproject(light.position, light.position.depth, doc, fovDeg, PSEUDO_SCALE)
-      const targetPt = unproject(place.target.at, place.target.depth, doc, fovDeg, PSEUDO_SCALE)
+      const targetPt = unprojectAtZ(target.at, target.z, doc, fovDeg)
       const recovered = normalize([targetPt[0] - origin[0], targetPt[1] - origin[1], targetPt[2] - origin[2]])
 
       expect(recovered[0]).toBeCloseTo(dir[0], 3)
@@ -39,7 +41,7 @@ describe('LightOverlay 2D aim handle projection', () => {
     }
   })
 
-  it('preserves 3D depth direction when the nominal aim point would cross behind the camera plane', () => {
+  it('keeps aim handles visible inside the viewport and preserves 3D direction when the nominal aim point would cross behind the camera plane', () => {
     const dir: Vec3 = [0.6, 0, 0.8]
     const center = { x: doc.width / 2, y: doc.height / 2, depth: 0.5 }
     const spot = newSpotLight(center, dir, 1.5, 5.0)
@@ -48,15 +50,53 @@ describe('LightOverlay 2D aim handle projection', () => {
     for (const light of [spot, area]) {
       const place = resolveLightPlacement(light, doc, fovDeg, PSEUDO_SCALE, identityScreen)
       expect(place?.kind).toBe('position')
-      if (place?.kind !== 'position' || !place.target) continue
+      if (place?.kind !== 'position') continue
+      expect(place.target).toBeDefined()
+      const target = place.target!
+
+      // 手柄必须落在文档可见范围内，不能飞出视口
+      expect(target.at.x).toBeGreaterThanOrEqual(0)
+      expect(target.at.x).toBeLessThanOrEqual(doc.width)
+      expect(target.at.y).toBeGreaterThanOrEqual(0)
+      expect(target.at.y).toBeLessThanOrEqual(doc.height)
 
       const origin = unproject(light.position, light.position.depth, doc, fovDeg, PSEUDO_SCALE)
-      const targetPt = unproject(place.target.at, place.target.depth, doc, fovDeg, PSEUDO_SCALE)
+      const targetPt = unprojectAtZ(target.at, target.z, doc, fovDeg)
       const recovered = normalize([targetPt[0] - origin[0], targetPt[1] - origin[1], targetPt[2] - origin[2]])
 
       expect(recovered[0]).toBeCloseTo(dir[0], 3)
       expect(recovered[1]).toBeCloseTo(dir[1], 3)
       expect(recovered[2]).toBeCloseTo(dir[2], 3)
+    }
+  })
+
+  it('preserves 3D depth direction when the light sits at or near the far depth boundary and aims away', () => {
+    const dir: Vec3 = [0.6, 0, -0.8]
+    for (const depth of [0, 0.0001]) {
+      const center = { x: doc.width / 2, y: doc.height / 2, depth }
+      const spot = newSpotLight(center, dir, 1.5, 5.0)
+      const area = newAreaLight(center, dir, 1.5, 5.0)
+
+      for (const light of [spot, area]) {
+        const place = resolveLightPlacement(light, doc, fovDeg, PSEUDO_SCALE, identityScreen)
+        expect(place?.kind).toBe('position')
+        if (place?.kind !== 'position') continue
+        expect(place.target).toBeDefined()
+        const target = place.target!
+
+        expect(target.at.x).toBeGreaterThanOrEqual(0)
+        expect(target.at.x).toBeLessThanOrEqual(doc.width)
+        expect(target.at.y).toBeGreaterThanOrEqual(0)
+        expect(target.at.y).toBeLessThanOrEqual(doc.height)
+
+        const origin = unproject(light.position, light.position.depth, doc, fovDeg, PSEUDO_SCALE)
+        const targetPt = unprojectAtZ(target.at, target.z, doc, fovDeg)
+        const recovered = normalize([targetPt[0] - origin[0], targetPt[1] - origin[1], targetPt[2] - origin[2]])
+
+        expect(recovered[0]).toBeCloseTo(dir[0], 3)
+        expect(recovered[1]).toBeCloseTo(dir[1], 3)
+        expect(recovered[2]).toBeCloseTo(dir[2], 3)
+      }
     }
   })
 })

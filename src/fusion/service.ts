@@ -230,8 +230,6 @@ export function currentFusionParams(doc: DocState): FusionParams | null {
   if (!bg || !doc.character || fusion.background?.id !== bg.id || fusion.character?.id !== doc.character.id) return null
   const bbox = characterInfo(doc)?.bbox
   const box = characterBox(doc, bbox)
-  const xs = box.map((p) => p.x)
-  const ys = box.map((p) => p.y)
   return fusionParams({
     fusion: doc.fusion,
     lighting: doc.lighting,
@@ -241,7 +239,7 @@ export function currentFusionParams(doc: DocState): FusionParams | null {
     stats: fusion.stats,
     ambient: getAnalysis(bg.id)?.ambient,
     center: { x: box.reduce((s, p) => s + p.x, 0) / 4, y: box.reduce((s, p) => s + p.y, 0) / 4 },
-    bounds: { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) },
+    box: box.length === 4 ? [box[0], box[1], box[2], box[3]] : undefined,
     depth: characterDepth(doc, getDepthResult(bg.id), bbox),
     depthScale: depthScaleFor(getDepthResult(bg.id), doc.scene.scaleFactor),
   })

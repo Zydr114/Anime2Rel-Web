@@ -162,4 +162,44 @@ describe('atmosphere directional lights (spot & area)', () => {
     const flippedView = atmosphereView(scene, docSize, PSEUDO_SCALE, [{ ...spot, direction: [0, 0, 1] }])
     expect(fogLocalLightScatter(flippedView.lights[0], dir, 1.2, 3, 0.1)).toBe(0)
   })
+
+  it('keeps transverse narrow spotlight fog scattering accurate and invariant once background depth passes the cone', () => {
+    const docSize = { width: 800, height: 600 }
+    const deg = Math.PI / 180
+    const scene = { ...initialDoc.scene, fovDeg: 60 }
+    const spot = {
+      ...newSpotLight({ x: 200, y: 300, depth: 0.85 }, [1, 0, 0], 2.0, 2.5),
+      innerAngle: 3 * deg,
+      outerAngle: 5 * deg,
+    }
+    const v = atmosphereView(scene, docSize, PSEUDO_SCALE, [spot])
+    const sLight = v.lights[0]
+    const { dir } = viewRay({ x: 400, y: 300 }, docSize, v.focal)
+    const sigma = 0.1
+
+    // 密集数值积分对照（2000 段在 [1.0, 1.15] 上）
+    const P = sLight.vector
+    const far = Math.hypot(P[0], P[1], P[2])
+    const r = far * 0.1
+    const N = 2000
+    const dt = (1.15 - 1.0) / N
+    let ref = 0
+    for (let i = 0; i < N; i++) {
+      const t = 1.0 + (i + 0.5) * dt
+      const pt: Vec3 = [dir[0] * t, dir[1] * t, dir[2] * t]
+      const dx = pt[0] - P[0]
+      const dy = pt[1] - P[1]
+      const dz = pt[2] - P[2]
+      const d2 = dx * dx + dy * dy + dz * dz
+      const atten = atmosphereLightDirectionalAtten(sLight, pt)
+      ref += ((sigma * far * r) / (r * r + d2)) * atten * Math.exp(-sigma * t) * dt
+    }
+
+    // 雾段终点越过光锥（1.5 m, 2 m, 3 m, 8 m）时，散射系数应高度稳定且与密集数值积分吻合
+    const results = [1.5, 2, 3, 8].map((dist) => fogLocalLightScatter(sLight, dir, 0, dist, sigma))
+    for (const val of results) {
+      expect(val).toBeCloseTo(ref, 4)
+      expect(val).toBeCloseTo(results[0], 8)
+    }
+  })
 })

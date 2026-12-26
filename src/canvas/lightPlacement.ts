@@ -1,20 +1,28 @@
 /**
  * 2D 光源编辑器的纯几何投影与手柄定位逻辑（与 React 组件解耦，便于单元测试与 Fast Refresh）。
  */
-import { inverseDepth, rayToPixel, sceneDepth, unproject, type DepthScale } from '@/algo/camera'
-import { clamp, type Point, type Size } from '@/algo/geometry'
+import { rayToPixel, unproject, type DepthScale } from '@/algo/camera'
+import type { Point, Size } from '@/algo/geometry'
+import { focalLength } from '@/algo/normals'
 import type { Vec3 } from '@/algo/sh'
-import { hasLightPosition, MAX_LIGHT_DEPTH, pointLightRadius, type Light } from '@/lighting/model'
+import { hasLightPosition, pointLightRadius, type Light } from '@/lighting/model'
 import { getLightSpec } from '@/lighting/registry'
 
 const INSIDE_MARGIN = 0.12
 const EDGE_INSET = 24
+const MAX_TARGET_SCREEN_DIST = 180
 
 export type LightPlacement =
-  | { kind: 'position'; at: Point; target?: { at: Point; depth: number } }
+  | { kind: 'position'; at: Point; target?: { at: Point; z: number } }
   | { kind: 'direction'; at: Point }
   | { kind: 'edge'; at: Point; angle: number }
   | null
+
+/** 将文档像素坐标与相机空间轴向距离 z（正数，米/伪深度单位）还原为相机空间三维点。 */
+export function unprojectAtZ(p: Point, z: number, size: Size, fovDeg: number): Vec3 {
+  const f = focalLength(size.width, size.height, fovDeg)
+  return [((p.x - size.width / 2) * z) / f, ((size.height / 2 - p.y) * z) / f, -z]
+}
 
 /** 将相机空间点（前方 z < 0）投影为文档像素坐标。 */
 export function projectCamPoint(pt: Vec3, doc: Size, fovDeg: number): Point | null {
@@ -36,16 +44,26 @@ export function resolveLightPlacement(
     if (spec.capabilities.hasTarget && (light.type === 'spot' || light.type === 'area')) {
       const origin = unproject(light.position, light.position.depth, doc, fovDeg, scale)
       const z0 = -origin[2]
-      const minZ = Math.max(sceneDepth(MAX_LIGHT_DEPTH, scale) * 1.05, 0.05)
-      const maxZ = sceneDepth(0, scale) * 0.99
+      const minZ = Math.min(0.05, z0 * 0.5)
       let aimDist = Math.min(Math.max(pointLightRadius(light, Math.hypot(...origin)) * 0.45, 0.35), 2.5)
-      // 若瞄准点越过相机近平面或超出最大可编码深度，沿原始方向缩短瞄准向量，保证同一三维点可无损反投影
+      // 1. 防止瞄准点越过相机近平面：沿原始三维方向缩短向量
       if (light.direction[2] > 1e-6) {
         const maxForward = Math.max((z0 - minZ) * 0.85, 0) / light.direction[2]
         aimDist = Math.min(aimDist, maxForward)
-      } else if (light.direction[2] < -1e-6 && maxZ > z0) {
-        const maxBackward = (maxZ - z0) / -light.direction[2]
-        aimDist = Math.min(aimDist, maxBackward)
+      }
+      // 2. 同时限制投影后手柄到灯的屏幕/文档距离，避免手柄飞出视口，同时保持同一三维点无损反投影
+      const f = focalLength(doc.width, doc.height, fovDeg)
+      const vx = (f * (light.direction[0] * z0 + origin[0] * light.direction[2])) / z0
+      const vy = (-f * (light.direction[1] * z0 + origin[1] * light.direction[2])) / z0
+      const vLen = Math.hypot(vx, vy)
+      const s0 = toScreen({ x: 0, y: 0 })
+      const s1 = toScreen({ x: 1, y: 0 })
+      const viewScale = Math.hypot(s1.x - s0.x, s1.y - s0.y) || 1
+      const maxDocDist = Math.min(Math.min(doc.width, doc.height) * 0.3, MAX_TARGET_SCREEN_DIST / viewScale)
+      const denom = vLen + maxDocDist * light.direction[2]
+      if (denom > 1e-9) {
+        const maxVisDist = (maxDocDist * z0) / denom
+        if (maxVisDist > 0) aimDist = Math.min(aimDist, maxVisDist)
       }
       if (aimDist > 1e-4) {
         const targetCam: Vec3 = [
@@ -55,19 +73,17 @@ export function resolveLightPlacement(
         ]
         const targetDoc = projectCamPoint(targetCam, doc, fovDeg)
         if (targetDoc) {
-          const targetZ = Math.max(-targetCam[2], minZ)
-          const targetDepth = clamp(inverseDepth(targetZ, scale), 0, MAX_LIGHT_DEPTH)
-          return { kind: 'position', at, target: { at: toScreen(targetDoc), depth: targetDepth } }
+          return { kind: 'position', at, target: { at: toScreen(targetDoc), z: -targetCam[2] } }
         }
       }
-      // 极端退化兜底（光源本身已紧贴近平面且朝向相机后方）
+      // 极端退化兜底（z0 <= 0 等非物理输入）
       const dx = light.direction[0]
       const dy = -light.direction[1]
       const len = Math.hypot(dx, dy) || 1
       return {
         kind: 'position',
         at,
-        target: { at: { x: at.x + (dx / len) * 56, y: at.y + (dy / len) * 56 }, depth: light.position.depth },
+        target: { at: { x: at.x + (dx / len) * 56, y: at.y + (dy / len) * 56 }, z: Math.max(z0, 0.05) },
       }
     }
     return { kind: 'position', at }

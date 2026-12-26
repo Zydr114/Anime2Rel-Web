@@ -157,7 +157,8 @@ const FOG_DIR_SAMPLES = 8
 /**
  * 局部光源（point / spot / area）在视线 dir、雾段 [start, distance] 上的散射系数（与 GPU applyFog 严格一致）：
  * - point 使用闭式积分；
- * - spot / area 按等角变量 u = atan((t − t0) / c) 在雾段上分段采样方向衰减与消光，避免最近点在锥外时抹掉后续穿锥散射。
+ * - spot 先解析求视线与外锥的相交区间 [tA, tB] ⊆ [start, distance]（以 τ = t − t0 避免浮点抵消），再在有效区间内等角积分；
+ * - area 在雾段 [start, distance] 上按等角变量分段采样方向衰减与消光。
  */
 export function fogLocalLightScatter(light: AtmosphereLight, dir: Vec3, start: number, distance: number, sigma: number): number {
   if (light.type === 'directional' || distance <= start) return 0
@@ -166,19 +167,70 @@ export function fogLocalLightScatter(light: AtmosphereLight, dir: Vec3, start: n
   const t0 = P[0] * dir[0] + P[1] * dir[1] + P[2] * dir[2]
   const r = far * FOG_LAMP_CORE
   const p2 = P[0] * P[0] + P[1] * P[1] + P[2] * P[2]
-  const c = Math.sqrt(Math.max(r * r + Math.max(p2 - t0 * t0, 0), 1e-6))
-  const u0 = Math.atan((start - t0) / c)
-  const u1 = Math.atan((distance - t0) / c)
-  const glow = ((far * r) / c) * (u1 - u0)
+  const h2 = Math.max(p2 - t0 * t0, 0)
+  const c = Math.sqrt(Math.max(r * r + h2, 1e-6))
   const span = distance - start
   if (light.type === 'point') {
+    const u0 = Math.atan((start - t0) / c)
+    const u1 = Math.atan((distance - t0) / c)
+    const glow = ((far * r) / c) * (u1 - u0)
     const reach = Math.exp(-sigma * clamp(t0 - start, 0, span))
     return sigma * glow * reach
   }
+  let tauA = start - t0
+  let tauB = distance - t0
+  if (light.type === 'spot') {
+    const L = light.direction
+    const dl = dir[0] * L[0] + dir[1] * L[1] + dir[2] * L[2]
+    const pl = P[0] * L[0] + P[1] * L[1] + P[2] * L[2]
+    const qL = t0 * dl - pl
+    // 1. 前向半空间 qL + dl * τ >= 0
+    if (dl > 1e-6) {
+      tauA = Math.max(tauA, -qL / dl)
+    } else if (dl < -1e-6) {
+      tauB = Math.min(tauB, -qL / dl)
+    } else if (qL < 0) {
+      return 0
+    }
+    if (tauA >= tauB) return 0
+    // 2. 外锥二次不等式 A * τ² + 2 * B * τ + C >= 0（cos(θ_outer) >= 0 时单叶光锥为凸集，交集必为单区间）
+    const k = Math.max(light.param1, 0)
+    const k2 = k * k
+    const A = dl * dl - k2
+    const B = dl * qL
+    const C = qL * qL - k2 * h2
+    if (A < -1e-7) {
+      const disc = k2 * (qL * qL + A * h2)
+      if (disc <= 0) return 0
+      const sq = Math.sqrt(disc)
+      tauA = Math.max(tauA, (-B + sq) / A)
+      tauB = Math.min(tauB, (-B - sq) / A)
+    } else if (A > 1e-7) {
+      const disc = k2 * (qL * qL + A * h2)
+      if (disc > 0) {
+        const sq = Math.sqrt(disc)
+        if (dl > 0) {
+          tauA = Math.max(tauA, (-B + sq) / A)
+        } else {
+          tauB = Math.min(tauB, (-B - sq) / A)
+        }
+      }
+    } else if (B > 1e-7) {
+      tauA = Math.max(tauA, -C / (2 * B))
+    } else if (B < -1e-7) {
+      tauB = Math.min(tauB, -C / (2 * B))
+    } else if (C < 0) {
+      return 0
+    }
+    if (tauA >= tauB) return 0
+  }
+  const uA = Math.atan(tauA / c)
+  const uB = Math.atan(tauB / c)
+  const glow = ((far * r) / c) * (uB - uA)
   let dirWeighted = 0
   for (let k = 0; k < FOG_DIR_SAMPLES; k++) {
-    const uk = u0 + ((k + 0.5) / FOG_DIR_SAMPLES) * (u1 - u0)
-    const tk = clamp(t0 + c * Math.tan(uk), start, distance)
+    const uk = uA + ((k + 0.5) / FOG_DIR_SAMPLES) * (uB - uA)
+    const tk = clamp(t0 + c * Math.tan(uk), t0 + tauA, t0 + tauB)
     const samplePt: Vec3 = [dir[0] * tk, dir[1] * tk, dir[2] * tk]
     const attenK = atmosphereLightDirectionalAtten(light, samplePt)
     const reachK = Math.exp(-sigma * Math.max(tk - start, 0))

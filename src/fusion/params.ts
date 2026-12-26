@@ -274,28 +274,71 @@ export interface FusionInputs {
   ambient: ArrayLike<number> | undefined
   /** 立绘中心（文档像素）与所在的归一化逆深度 */
   center: Point
-  /** 立绘变换后在文档像素空间的包围盒（可选；未传时围绕 center 按默认比例估算） */
+  /** 立绘变换后不透明区域的四个角（文档像素，顺序 TL/TR/BR/BL；保留旋转朝向） */
+  box?: readonly [Point, Point, Point, Point]
+  /** 立绘变换后在文档像素空间的轴对齐包围盒（兼容旧调用方；若同时传入 box 则优先使用 box） */
   bounds?: { x0: number; y0: number; x1: number; y1: number }
   depth: number
   /** 逆深度到距离的换算（深度校准） */
   depthScale: DepthScale
 }
 
-interface PlaneRect {
-  minX: number
-  maxX: number
-  minY: number
-  maxY: number
+/** 相机空间中位于立绘平面 z = at[2] 上的有向平行四边形：P(u, v) = origin + u * uAxis + v * vAxis, (u, v) ∈ [0, 1]² */
+interface PlaneQuad {
+  ox: number
+  oy: number
+  ux: number
+  uy: number
+  vx: number
+  vy: number
+  uLen: number
+  vLen: number
 }
 
 const REF_GRID = 7
+const SPOT_MAX_DEPTH = 7
+const SPOT_MIN_DEPTH = 2
+
+function quadPoint(quad: PlaneQuad, u: number, v: number, z: number): Vec3 {
+  return [quad.ox + u * quad.ux + v * quad.vx, quad.oy + u * quad.uy + v * quad.vy, z]
+}
 
 /**
- * 为局部光源（spot / area）在立绘实际范围内计算空间平均参考照度：
- * 在立绘变换后的矩形范围内做均匀网格采样（并包含钳制到立绘范围内的光轴交点以防极窄光斑漏采），
- * 既避免光锥完全错过立绘时抬高 S_ref 压暗人物，也避免单个最亮样本代表整张立绘。
+ * 判断相机空间中以 center 为中心、radius 为外接球半径的单元格是否与聚光灯外锥相交，
+ * 以及是否完全落在内锥内部（外/内半角均 <= π/2，因此无需三角函数即可精确判定）。
  */
-function referenceFusionLight(light: FusionLight, at: Vec3, rect: PlaneRect): { direction: Vec3; color: Vec3 } {
+function cellConeStatus(
+  light: FusionLight,
+  center: Vec3,
+  radius: number,
+  cosInner: number,
+  sinInner: number,
+  cosOuter: number,
+  sinOuter: number,
+): { intersectsOuter: boolean; insideInner: boolean } {
+  const dx = center[0] - light.position[0]
+  const dy = center[1] - light.position[1]
+  const dz = center[2] - light.position[2]
+  const dist = Math.hypot(dx, dy, dz)
+  if (dist <= radius) return { intersectsOuter: true, insideInner: false }
+  const cosBeta = (dx * light.direction[0] + dy * light.direction[1] + dz * light.direction[2]) / dist
+  const sinAlpha = radius / dist
+  const cosAlpha = Math.sqrt(Math.max(1 - sinAlpha * sinAlpha, 0))
+  // θ_outer ∈ (0, π/2], α ∈ (0, π/2) ⇒ θ_outer + α < π，cos 在 [0, π] 严格单调递减
+  const cosOuterExpanded = cosOuter * cosAlpha - sinOuter * sinAlpha
+  if (cosBeta < cosOuterExpanded) return { intersectsOuter: false, insideInner: false }
+  // 单元格完全在内锥内：β + α <= θ_inner ⇔ β <= θ_inner - α（需 θ_inner > α，即 sinInner > sinAlpha）
+  const insideInner = sinInner > sinAlpha && cosBeta >= cosInner * cosAlpha + sinInner * sinAlpha
+  return { intersectsOuter: true, insideInner }
+}
+
+/**
+ * 为局部光源（spot / area）在立绘实际有向矩形范围内计算面积加权平均参考照度：
+ * - spot：沿立绘局部坐标 (u, v) ∈ [0, 1]² 做自适应四叉树细分，自动裁剪外锥外空白区域并按单元格面积加权积分，
+ *   既避免窄光斑扫过网格点时曝光跳变，也避免旋转后包围盒空白角落影响参考照度；
+ * - area：在立绘局部坐标 (u, v) ∈ [0, 1]² 上做均匀网格采样。
+ */
+function referenceFusionLight(light: FusionLight, at: Vec3, quad: PlaneQuad): { direction: Vec3; color: Vec3 } {
   if (light.typeTag !== LIGHT_TYPE_TAG.spot && light.typeTag !== LIGHT_TYPE_TAG.area) {
     return effectiveFusionLight(light, at)
   }
@@ -306,48 +349,80 @@ function referenceFusionLight(light: FusionLight, at: Vec3, rect: PlaneRect): { 
   let dirY = 0
   let dirZ = 0
   let weightSum = 0
-  let count = 0
 
-  const accumulate = (p: Vec3) => {
+  const accumulateWeighted = (p: Vec3, areaWeight: number) => {
     const cand = effectiveFusionLight(light, p)
-    sumR += cand.color[0]
-    sumG += cand.color[1]
-    sumB += cand.color[2]
-    const w = luminance(cand.color)
-    if (w > 1e-8) {
+    sumR += cand.color[0] * areaWeight
+    sumG += cand.color[1] * areaWeight
+    sumB += cand.color[2] * areaWeight
+    const w = luminance(cand.color) * areaWeight
+    if (w > 1e-12) {
       dirX += cand.direction[0] * w
       dirY += cand.direction[1] * w
       dirZ += cand.direction[2] * w
       weightSum += w
     }
-    count++
   }
 
-  // 1. 立绘矩形范围内的均匀网格采样
-  const spanX = rect.maxX - rect.minX
-  const spanY = rect.maxY - rect.minY
-  for (let iy = 0; iy < REF_GRID; iy++) {
-    const py = rect.minY + ((iy + 0.5) / REF_GRID) * spanY
-    for (let ix = 0; ix < REF_GRID; ix++) {
-      const px = rect.minX + ((ix + 0.5) / REF_GRID) * spanX
-      accumulate([px, py, at[2]])
+  if (light.typeTag === LIGHT_TYPE_TAG.area) {
+    const cellArea = 1 / (REF_GRID * REF_GRID)
+    for (let iy = 0; iy < REF_GRID; iy++) {
+      const v = (iy + 0.5) / REF_GRID
+      for (let ix = 0; ix < REF_GRID; ix++) {
+        const u = (ix + 0.5) / REF_GRID
+        accumulateWeighted(quadPoint(quad, u, v, at[2]), cellArea)
+      }
     }
-  }
+  } else {
+    const cosInner = clamp(light.params[2], 0, 1)
+    const cosOuter = clamp(light.params[3], 0, 1)
+    const sinInner = Math.sqrt(Math.max(1 - cosInner * cosInner, 0))
+    const sinOuter = Math.sqrt(Math.max(1 - cosOuter * cosOuter, 0))
 
-  // 2. 若光轴与立绘平面 z = at[2] 的交点落在立绘范围内（或钳制至边界），追加采样以防极窄光锥落入网格缝隙
-  const dz = light.direction[2]
-  if (Math.abs(dz) > 1e-4) {
-    const t = (at[2] - light.position[2]) / dz
-    if (t > 0) {
-      const ix = clamp(light.position[0] + light.direction[0] * t, rect.minX, rect.maxX)
-      const iy = clamp(light.position[1] + light.direction[1] * t, rect.minY, rect.maxY)
-      accumulate([ix, iy, at[2]])
+    const integrateLeaf = (u0: number, v0: number, du: number, dv: number) => {
+      const subArea = du * dv * 0.25
+      for (let sy = 0; sy < 2; sy++) {
+        const v = v0 + (sy + 0.5) * 0.5 * dv
+        for (let sx = 0; sx < 2; sx++) {
+          const u = u0 + (sx + 0.5) * 0.5 * du
+          accumulateWeighted(quadPoint(quad, u, v, at[2]), subArea)
+        }
+      }
     }
+
+    const visit = (u0: number, v0: number, du: number, dv: number, depth: number) => {
+      const center = quadPoint(quad, u0 + du * 0.5, v0 + dv * 0.5, at[2])
+      const cellRadius = 0.5 * (quad.uLen * du + quad.vLen * dv)
+      const status = cellConeStatus(light, center, cellRadius, cosInner, sinInner, cosOuter, sinOuter)
+      if (!status.intersectsOuter) return
+      if (depth >= SPOT_MAX_DEPTH) {
+        integrateLeaf(u0, v0, du, dv)
+        return
+      }
+      if (depth >= SPOT_MIN_DEPTH) {
+        if (status.insideInner) {
+          integrateLeaf(u0, v0, du, dv)
+          return
+        }
+        const dist = Math.hypot(center[0] - light.position[0], center[1] - light.position[1], center[2] - light.position[2])
+        if (dist > cellRadius && cellRadius <= dist * sinOuter * 0.25) {
+          integrateLeaf(u0, v0, du, dv)
+          return
+        }
+      }
+      const hu = du * 0.5
+      const hv = dv * 0.5
+      visit(u0, v0, hu, hv, depth + 1)
+      visit(u0 + hu, v0, hu, hv, depth + 1)
+      visit(u0, v0 + hv, hu, hv, depth + 1)
+      visit(u0 + hu, v0 + hv, hu, hv, depth + 1)
+    }
+
+    visit(0, 0, 1, 1, 0)
   }
 
-  const inv = 1 / Math.max(count, 1)
-  const color: Vec3 = [sumR * inv, sumG * inv, sumB * inv]
-  if (weightSum > 1e-8) {
+  const color: Vec3 = [sumR, sumG, sumB]
+  if (weightSum > 1e-12) {
     return { direction: normalize([dirX, dirY, dirZ]), color }
   }
   return { direction: effectiveFusionLight(light, at).direction, color }
@@ -413,25 +488,33 @@ export function fusionParams(input: FusionInputs): FusionParams {
 
   const D = sceneDepth(input.depth, scale)
   const planeK = D / focalLength(size.width, size.height, fovDeg)
-  const charRect: PlaneRect = input.bounds
-    ? {
-        minX: (Math.min(input.bounds.x0, input.bounds.x1) - size.width * 0.5) * planeK,
-        maxX: (Math.max(input.bounds.x0, input.bounds.x1) - size.width * 0.5) * planeK,
-        minY: (size.height * 0.5 - Math.max(input.bounds.y0, input.bounds.y1)) * planeK,
-        maxY: (size.height * 0.5 - Math.min(input.bounds.y0, input.bounds.y1)) * planeK,
-      }
-    : {
-        minX: at[0] - size.width * 0.25 * planeK,
-        maxX: at[0] + size.width * 0.25 * planeK,
-        minY: at[1] - size.height * 0.35 * planeK,
-        maxY: at[1] + size.height * 0.35 * planeK,
-      }
+  const toPlane = (p: Point): [number, number] => [(p.x - size.width * 0.5) * planeK, (size.height * 0.5 - p.y) * planeK]
+  const makeQuad = (c0: [number, number], c1: [number, number], c3: [number, number]): PlaneQuad => {
+    const ux = c1[0] - c0[0]
+    const uy = c1[1] - c0[1]
+    const vx = c3[0] - c0[0]
+    const vy = c3[1] - c0[1]
+    return { ox: c0[0], oy: c0[1], ux, uy, vx, vy, uLen: Math.hypot(ux, uy), vLen: Math.hypot(vx, vy) }
+  }
+  const charQuad: PlaneQuad = input.box
+    ? makeQuad(toPlane(input.box[0]), toPlane(input.box[1]), toPlane(input.box[3]))
+    : input.bounds
+      ? makeQuad(
+          toPlane({ x: Math.min(input.bounds.x0, input.bounds.x1), y: Math.min(input.bounds.y0, input.bounds.y1) }),
+          toPlane({ x: Math.max(input.bounds.x0, input.bounds.x1), y: Math.min(input.bounds.y0, input.bounds.y1) }),
+          toPlane({ x: Math.min(input.bounds.x0, input.bounds.x1), y: Math.max(input.bounds.y0, input.bounds.y1) }),
+        )
+      : makeQuad(
+          [at[0] - size.width * 0.25 * planeK, at[1] + size.height * 0.35 * planeK],
+          [at[0] + size.width * 0.25 * planeK, at[1] + size.height * 0.35 * planeK],
+          [at[0] - size.width * 0.25 * planeK, at[1] - size.height * 0.35 * planeK],
+        )
 
-  // S_ref：立绘实际范围内的光照在正面半球上的平均（显式排除独立轮廓光 typeTag === 4）
+  // S_ref：立绘实际有向范围内的光照在正面半球上的平均（显式排除独立轮廓光 typeTag === 4）
   const cel = { threshold: rl.celThreshold, softness: rl.celSoftness }
   const diffuseLights = lights.filter((l) => l.typeTag !== LIGHT_TYPE_TAG.rim)
   const hasDiffuseLights = diffuseLights.some((l) => luminance(l.color) > 1e-6)
-  const refSamples = diffuseLights.map((l) => ({ ...referenceFusionLight(l, at, charRect), softness: l.params[0] }))
+  const refSamples = diffuseLights.map((l) => ({ ...referenceFusionLight(l, at, charQuad), softness: l.params[0] }))
   let reference = hemisphereReference(ambient, refSamples, rl.style, cel)
   let refLuma = luminance(reference)
   // 若存在激活的非轮廓光源，但采样点均落在锥外/背面，则回退到无裁剪的距离参考亮度，避免重光照意外关闭或分母发散
