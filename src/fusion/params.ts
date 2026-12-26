@@ -274,68 +274,83 @@ export interface FusionInputs {
   ambient: ArrayLike<number> | undefined
   /** 立绘中心（文档像素）与所在的归一化逆深度 */
   center: Point
+  /** 立绘变换后在文档像素空间的包围盒（可选；未传时围绕 center 按默认比例估算） */
+  bounds?: { x0: number; y0: number; x1: number; y1: number }
   depth: number
   /** 逆深度到距离的换算（深度校准） */
   depthScale: DepthScale
 }
 
+interface PlaneRect {
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+}
+
+const REF_GRID = 7
+
 /**
- * 为局部光源（spot / area）在立绘平面上寻找稳定的参考照度样本：
- * 结合立绘中心、周围环采样点及光轴与立绘平面的交点，避免窄聚光灯照到脸部却错过中心时 S_ref 塌陷或关闭重光照。
+ * 为局部光源（spot / area）在立绘实际范围内计算空间平均参考照度：
+ * 在立绘变换后的矩形范围内做均匀网格采样（并包含钳制到立绘范围内的光轴交点以防极窄光斑漏采），
+ * 既避免光锥完全错过立绘时抬高 S_ref 压暗人物，也避免单个最亮样本代表整张立绘。
  */
-function referenceFusionLight(light: FusionLight, at: Vec3, planeRadius: number): { direction: Vec3; color: Vec3 } {
+function referenceFusionLight(light: FusionLight, at: Vec3, rect: PlaneRect): { direction: Vec3; color: Vec3 } {
   if (light.typeTag !== LIGHT_TYPE_TAG.spot && light.typeTag !== LIGHT_TYPE_TAG.area) {
     return effectiveFusionLight(light, at)
   }
-  let best = effectiveFusionLight(light, at)
-  let bestLuma = luminance(best.color)
-  const consider = (p: Vec3) => {
+  let sumR = 0
+  let sumG = 0
+  let sumB = 0
+  let dirX = 0
+  let dirY = 0
+  let dirZ = 0
+  let weightSum = 0
+  let count = 0
+
+  const accumulate = (p: Vec3) => {
     const cand = effectiveFusionLight(light, p)
-    const luma = luminance(cand.color)
-    if (luma > bestLuma) {
-      best = cand
-      bestLuma = luma
+    sumR += cand.color[0]
+    sumG += cand.color[1]
+    sumB += cand.color[2]
+    const w = luminance(cand.color)
+    if (w > 1e-8) {
+      dirX += cand.direction[0] * w
+      dirY += cand.direction[1] * w
+      dirZ += cand.direction[2] * w
+      weightSum += w
+    }
+    count++
+  }
+
+  // 1. 立绘矩形范围内的均匀网格采样
+  const spanX = rect.maxX - rect.minX
+  const spanY = rect.maxY - rect.minY
+  for (let iy = 0; iy < REF_GRID; iy++) {
+    const py = rect.minY + ((iy + 0.5) / REF_GRID) * spanY
+    for (let ix = 0; ix < REF_GRID; ix++) {
+      const px = rect.minX + ((ix + 0.5) / REF_GRID) * spanX
+      accumulate([px, py, at[2]])
     }
   }
-  const clampToPlane = (x: number, y: number): Vec3 => {
-    const dx = x - at[0]
-    const dy = y - at[1]
-    const d = Math.hypot(dx, dy)
-    if (d > planeRadius && d > 1e-6) {
-      const k = planeRadius / d
-      return [at[0] + dx * k, at[1] + dy * k, at[2]]
-    }
-    return [x, y, at[2]]
-  }
-  // 1. 光轴与立绘平面 z = at[2] 的交点（聚光灯瞄准立绘局部时直接命中亮斑中心）
+
+  // 2. 若光轴与立绘平面 z = at[2] 的交点落在立绘范围内（或钳制至边界），追加采样以防极窄光锥落入网格缝隙
   const dz = light.direction[2]
   if (Math.abs(dz) > 1e-4) {
     const t = (at[2] - light.position[2]) / dz
     if (t > 0) {
-      consider(clampToPlane(light.position[0] + light.direction[0] * t, light.position[1] + light.direction[1] * t))
+      const ix = clamp(light.position[0] + light.direction[0] * t, rect.minX, rect.maxX)
+      const iy = clamp(light.position[1] + light.direction[1] * t, rect.minY, rect.maxY)
+      accumulate([ix, iy, at[2]])
     }
   }
-  // 2. 光轴上距立绘中心最近的点在立绘平面上的投影（覆盖几乎平行于立绘平面的侧打光）
-  const relAt: Vec3 = [at[0] - light.position[0], at[1] - light.position[1], at[2] - light.position[2]]
-  const tProj = Math.max(0, dot(relAt, light.direction))
-  consider(clampToPlane(light.position[0] + light.direction[0] * tProj, light.position[1] + light.direction[1] * tProj))
-  // 3. 立绘平面周围 8 方位采样点
-  const r = planeRadius * 0.35
-  const rDiag = r * Math.SQRT1_2
-  const offsets: [number, number][] = [
-    [r, 0],
-    [-r, 0],
-    [0, r],
-    [0, -r],
-    [rDiag, rDiag],
-    [-rDiag, rDiag],
-    [rDiag, -rDiag],
-    [-rDiag, -rDiag],
-  ]
-  for (const [ox, oy] of offsets) {
-    consider([at[0] + ox, at[1] + oy, at[2]])
+
+  const inv = 1 / Math.max(count, 1)
+  const color: Vec3 = [sumR * inv, sumG * inv, sumB * inv]
+  if (weightSum > 1e-8) {
+    return { direction: normalize([dirX, dirY, dirZ]), color }
   }
-  return best
+  return { direction: effectiveFusionLight(light, at).direction, color }
 }
 
 /** 局部光源完全未命中立绘采样点时的稳定参考亮度回退（按距离衰减估算，不施加锥角/背向裁剪） */
@@ -398,13 +413,25 @@ export function fusionParams(input: FusionInputs): FusionParams {
 
   const D = sceneDepth(input.depth, scale)
   const planeK = D / focalLength(size.width, size.height, fovDeg)
-  const planeRadius = Math.max(Math.min(size.width, size.height) * planeK * 0.5, 0.5)
+  const charRect: PlaneRect = input.bounds
+    ? {
+        minX: (Math.min(input.bounds.x0, input.bounds.x1) - size.width * 0.5) * planeK,
+        maxX: (Math.max(input.bounds.x0, input.bounds.x1) - size.width * 0.5) * planeK,
+        minY: (size.height * 0.5 - Math.max(input.bounds.y0, input.bounds.y1)) * planeK,
+        maxY: (size.height * 0.5 - Math.min(input.bounds.y0, input.bounds.y1)) * planeK,
+      }
+    : {
+        minX: at[0] - size.width * 0.25 * planeK,
+        maxX: at[0] + size.width * 0.25 * planeK,
+        minY: at[1] - size.height * 0.35 * planeK,
+        maxY: at[1] + size.height * 0.35 * planeK,
+      }
 
-  // S_ref：立绘平面上的光照在正面半球上的平均（显式排除独立轮廓光 typeTag === 4）
+  // S_ref：立绘实际范围内的光照在正面半球上的平均（显式排除独立轮廓光 typeTag === 4）
   const cel = { threshold: rl.celThreshold, softness: rl.celSoftness }
   const diffuseLights = lights.filter((l) => l.typeTag !== LIGHT_TYPE_TAG.rim)
   const hasDiffuseLights = diffuseLights.some((l) => luminance(l.color) > 1e-6)
-  const refSamples = diffuseLights.map((l) => ({ ...referenceFusionLight(l, at, planeRadius), softness: l.params[0] }))
+  const refSamples = diffuseLights.map((l) => ({ ...referenceFusionLight(l, at, charRect), softness: l.params[0] }))
   let reference = hemisphereReference(ambient, refSamples, rl.style, cel)
   let refLuma = luminance(reference)
   // 若存在激活的非轮廓光源，但采样点均落在锥外/背面，则回退到无裁剪的距离参考亮度，避免重光照意外关闭或分母发散

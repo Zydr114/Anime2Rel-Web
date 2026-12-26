@@ -191,9 +191,9 @@ export function createFusionNode(input: FusionNodeInput) {
   let rimLight: Vec3Node = vec3(0)
   let standaloneRimLight: Vec3Node = vec3(0)
   let specLight: Vec3Node = vec3(0)
-  // 轮廓光的边缘带从外描边内侧算起，宽度随局部粗细变化；a 通道保留 RIM_DIST_RANGE 倍距离以支持独立轮廓光宽度 > 1
-  const rimEdge = float(1).sub(rimTex.r).pow(2)
-  const rimEdgeDist = select(rimTex.r.lessThan(0.99), rimTex.r, max(rimTex.r, rimTex.a.mul(RIM_DIST_RANGE)))
+  // 轮廓光的边缘带从外描边内侧算起，r 通道按同一局部带宽覆盖 [0, RIM_DIST_RANGE] 倍距离
+  const rimEdgeDist = rimTex.r.mul(RIM_DIST_RANGE)
+  const rimEdge = float(1).sub(saturate(rimEdgeDist)).pow(2)
   const ndotvInv = float(1).sub(saturate(dot(N, V)))
   const fresnel = max(pow(ndotvInv, 2), rimEdge)
   u.lights.forEach((l, i) => {
@@ -246,7 +246,7 @@ export function createFusionNode(input: FusionNodeInput) {
   const guideUV = charUV.mul(rimSize)
   const footprint = max(length(dFdx(guideUV)), length(dFdy(guideUV)))
   const margin = max(footprint.sub(1), 0)
-  const silhouette = rimTex.a.mul(u.rimLong.mul(RIM_WIDTH * RIM_DIST_RANGE))
+  const silhouette = rimTex.a.mul(u.rimLong.mul(RIM_WIDTH))
   const outer = saturate(silhouette.sub(margin).div(max(margin, 1e-3)))
 
   // 轮廓光同时看法线和剪影：合成法线在轮廓处不一定贴近像平面

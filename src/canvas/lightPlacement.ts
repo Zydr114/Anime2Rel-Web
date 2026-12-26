@@ -1,7 +1,7 @@
 /**
  * 2D 光源编辑器的纯几何投影与手柄定位逻辑（与 React 组件解耦，便于单元测试与 Fast Refresh）。
  */
-import { inverseDepth, rayToPixel, unproject, type DepthScale } from '@/algo/camera'
+import { inverseDepth, rayToPixel, sceneDepth, unproject, type DepthScale } from '@/algo/camera'
 import { clamp, type Point, type Size } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
 import { hasLightPosition, MAX_LIGHT_DEPTH, pointLightRadius, type Light } from '@/lighting/model'
@@ -35,19 +35,32 @@ export function resolveLightPlacement(
     const spec = getLightSpec(light.type)
     if (spec.capabilities.hasTarget && (light.type === 'spot' || light.type === 'area')) {
       const origin = unproject(light.position, light.position.depth, doc, fovDeg, scale)
-      const aimDist = Math.min(Math.max(pointLightRadius(light, Math.hypot(...origin)) * 0.45, 0.35), 2.5)
-      const targetCam: Vec3 = [
-        origin[0] + light.direction[0] * aimDist,
-        origin[1] + light.direction[1] * aimDist,
-        origin[2] + light.direction[2] * aimDist,
-      ]
-      const targetDoc = projectCamPoint(targetCam, doc, fovDeg)
-      if (targetDoc) {
-        const targetZ = Math.max(-targetCam[2], 0.05)
-        const targetDepth = clamp(inverseDepth(targetZ, scale), 0, MAX_LIGHT_DEPTH)
-        return { kind: 'position', at, target: { at: toScreen(targetDoc), depth: targetDepth } }
+      const z0 = -origin[2]
+      const minZ = Math.max(sceneDepth(MAX_LIGHT_DEPTH, scale) * 1.05, 0.05)
+      const maxZ = sceneDepth(0, scale) * 0.99
+      let aimDist = Math.min(Math.max(pointLightRadius(light, Math.hypot(...origin)) * 0.45, 0.35), 2.5)
+      // 若瞄准点越过相机近平面或超出最大可编码深度，沿原始方向缩短瞄准向量，保证同一三维点可无损反投影
+      if (light.direction[2] > 1e-6) {
+        const maxForward = Math.max((z0 - minZ) * 0.85, 0) / light.direction[2]
+        aimDist = Math.min(aimDist, maxForward)
+      } else if (light.direction[2] < -1e-6 && maxZ > z0) {
+        const maxBackward = (maxZ - z0) / -light.direction[2]
+        aimDist = Math.min(aimDist, maxBackward)
       }
-      // 兜底：若目标点位于相机后方，沿方向投影到屏幕短向量
+      if (aimDist > 1e-4) {
+        const targetCam: Vec3 = [
+          origin[0] + light.direction[0] * aimDist,
+          origin[1] + light.direction[1] * aimDist,
+          origin[2] + light.direction[2] * aimDist,
+        ]
+        const targetDoc = projectCamPoint(targetCam, doc, fovDeg)
+        if (targetDoc) {
+          const targetZ = Math.max(-targetCam[2], minZ)
+          const targetDepth = clamp(inverseDepth(targetZ, scale), 0, MAX_LIGHT_DEPTH)
+          return { kind: 'position', at, target: { at: toScreen(targetDoc), depth: targetDepth } }
+        }
+      }
+      // 极端退化兜底（光源本身已紧贴近平面且朝向相机后方）
       const dx = light.direction[0]
       const dy = -light.direction[1]
       const len = Math.hypot(dx, dy) || 1

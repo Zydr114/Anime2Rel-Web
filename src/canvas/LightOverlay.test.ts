@@ -38,4 +38,25 @@ describe('LightOverlay 2D aim handle projection', () => {
       expect(recovered[2]).toBeCloseTo(dir[2], 3)
     }
   })
+
+  it('preserves 3D depth direction when the nominal aim point would cross behind the camera plane', () => {
+    const dir: Vec3 = [0.6, 0, 0.8]
+    const center = { x: doc.width / 2, y: doc.height / 2, depth: 0.5 }
+    const spot = newSpotLight(center, dir, 1.5, 5.0)
+    const area = newAreaLight(center, dir, 1.5, 5.0)
+
+    for (const light of [spot, area]) {
+      const place = resolveLightPlacement(light, doc, fovDeg, PSEUDO_SCALE, identityScreen)
+      expect(place?.kind).toBe('position')
+      if (place?.kind !== 'position' || !place.target) continue
+
+      const origin = unproject(light.position, light.position.depth, doc, fovDeg, PSEUDO_SCALE)
+      const targetPt = unproject(place.target.at, place.target.depth, doc, fovDeg, PSEUDO_SCALE)
+      const recovered = normalize([targetPt[0] - origin[0], targetPt[1] - origin[1], targetPt[2] - origin[2]])
+
+      expect(recovered[0]).toBeCloseTo(dir[0], 3)
+      expect(recovered[1]).toBeCloseTo(dir[1], 3)
+      expect(recovered[2]).toBeCloseTo(dir[2], 3)
+    }
+  })
 })

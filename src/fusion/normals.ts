@@ -176,9 +176,9 @@ export function localHalfWidth(dist: Float32Array, w: number, h: number, minRadi
 }
 
 /**
- * 轮廓光的边缘带（RGBA8）：r = 到剪影边缘的距离 / 边缘带宽度，g = (1 − 线稿)·alpha，b = alpha，
- * a = 到剪影边缘的距离 / (RIM_WIDTH·RIM_DIST_RANGE·长边)。
- * 距离从外描边的内侧算起，边缘带宽度取 min(RIM_WIDTH·长边, RIM_THICKNESS_RATIO·局部半宽)。
+ * 轮廓光的边缘带（RGBA8）：r = 到剪影边缘的距离 / (边缘带宽度·RIM_DIST_RANGE)，g = (1 − 线稿)·alpha，b = alpha，
+ * a = 到剪影边缘的距离 / (RIM_WIDTH·长边)（供剪影防亮边遮罩使用）。
+ * 距离从外描边的内侧算起，边缘带宽度取 min(RIM_WIDTH·长边, RIM_THICKNESS_RATIO·局部半宽)，r 通道按同一局部带宽覆盖 3× 宽度范围。
  * 着色器按 mipmap 采样，g / b 是采样范围内不透明部分中非线稿的比例：立绘缩得很小时，描边也不会被轮廓光照亮。
  */
 export function rimMap(px: CharacterPixels): Uint8Array {
@@ -205,12 +205,12 @@ export function rimMap(px: CharacterPixels): Uint8Array {
   const out = new Uint8Array(n * 4)
   for (let i = 0; i < n; i++) {
     const width = Math.max(1, Math.min(maxWidth, RIM_THICKNESS_RATIO * k * half[i]))
-    // 像素中心到边界约有半个像素
-    const t = inner[i] > 0 ? Math.min(1, Math.max(0, inner[i] - 0.5) / width) : 0
+    // 像素中心到边界约有半个像素；r 通道按局部带宽编码 [0, RIM_DIST_RANGE] 倍距离
+    const t = inner[i] > 0 ? Math.min(1, Math.max(0, inner[i] - 0.5) / (width * RIM_DIST_RANGE)) : 0
     out[i * 4] = Math.round(t * 255)
     out[i * 4 + 1] = Math.round((1 - line[i]) * alpha[i] * 255)
     out[i * 4 + 2] = Math.round(alpha[i] * 255)
-    out[i * 4 + 3] = Math.round(Math.min(1, dist[i] / (maxWidth * RIM_DIST_RANGE)) * 255)
+    out[i * 4 + 3] = Math.round(Math.min(1, dist[i] / maxWidth) * 255)
   }
   return out
 }

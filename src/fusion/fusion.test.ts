@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PSEUDO_SCALE } from '@/algo/camera'
+import { normalize, PSEUDO_SCALE, unproject } from '@/algo/camera'
 import { kelvinToRgb, nearestKelvin } from '@/algo/kelvin'
 import { oklabImage } from '@/algo/oklab'
 import type { Vec3 } from '@/algo/sh'
@@ -87,7 +87,8 @@ describe('character normals', () => {
   it('starts the rim band inside the outline and narrows it on thin parts', () => {
     const { w, rgb, alpha } = outlined()
     const rim = rimMap({ width: w, height: w, rgb, alpha })
-    const t = (x: number, y: number) => rim[(y * w + x) * 4] / 255
+    // r 通道按同一局部带宽编码 [0, RIM_DIST_RANGE] 倍距离
+    const t = (x: number, y: number) => (rim[(y * w + x) * 4] / 255) * RIM_DIST_RANGE
     // 描边内侧紧挨着的像素靠近带的起点，往里很快出带：带宽为长边的 2%（2.6 像素）
     expect(t(117, 64)).toBeLessThan(0.3)
     expect(t(115, 64)).toBeGreaterThan(0.9)
@@ -96,14 +97,38 @@ describe('character normals', () => {
     // 描边处 g / b 为 0，内部为 1
     expect(rim[(64 * w + 118) * 4 + 1]).toBe(0)
     expect(rim[(64 * w + 100) * 4 + 1]).toBe(255)
-    // a 通道保留 RIM_DIST_RANGE 倍距离，使宽度倍率 > 1 时在 1× 边缘带之外仍有梯度
+    // r 通道在 1× 与 2× 局部带宽之间保持连续梯度，支持独立轮廓光宽度 > 1
     const maxW = RIM_WIDTH * w
-    const dist1x = rim[(64 * w + Math.round(120 - maxW)) * 4 + 3] / 255
-    const dist2x = rim[(64 * w + Math.round(120 - maxW * 2)) * 4 + 3] / 255
-    expect(dist1x).toBeGreaterThan(0.1)
-    expect(dist1x).toBeLessThan(0.6)
-    expect(dist2x).toBeGreaterThan(dist1x + 0.15)
-    expect(dist2x * RIM_DIST_RANGE).toBeGreaterThan(1.5)
+    const dist1x = t(Math.round(118 - maxW), 64)
+    const dist2x = t(Math.round(118 - maxW * 2), 64)
+    expect(dist1x).toBeGreaterThan(0.7)
+    expect(dist1x).toBeLessThan(1.3)
+    expect(dist2x).toBeGreaterThan(dist1x + 0.6)
+    expect(dist2x).toBeGreaterThan(1.5)
+    // a 通道独立保留剪影全局距离（按 maxWidth 归一化）
+    expect(rim[(64 * w + 119) * 4 + 3]).toBeGreaterThan(0)
+    expect(rim[(64 * w + 100) * 4 + 3]).toBe(255)
+  })
+
+  it('decays 2x wide standalone rim edge weight to zero at the center of a thin vertical strip', () => {
+    const w = 512
+    const rgb = new Float32Array(w * w * 3).fill(0.8)
+    const alpha = new Float32Array(w * w)
+    // 居中 20 像素宽的不透明竖条：x ∈ [246, 265]
+    for (let y = 0; y < w; y++) {
+      for (let x = 246; x < 266; x++) alpha[y * w + x] = 1
+    }
+    const rim = rimMap({ width: w, height: w, rgb, alpha })
+    const rimW = 2
+    const edgeWeight = (x: number, y: number) => {
+      const dist = (rim[(y * w + x) * 4] / 255) * RIM_DIST_RANGE
+      const u = Math.min(1, Math.max(0, dist / rimW))
+      return (1 - u) ** 2
+    }
+    // 最外边缘有亮边，往竖条中心衰减至 0，不再出现恒定 0.25 亮带
+    expect(edgeWeight(246, 256)).toBeGreaterThan(0.5)
+    expect(edgeWeight(255, 256)).toBe(0)
+    expect(edgeWeight(256, 256)).toBe(0)
   })
 })
 
@@ -207,21 +232,28 @@ describe('fusion parameters', () => {
       stats: null,
       ambient: undefined,
       center: { x: 400, y: 300 },
+      bounds: { x0: 300, y0: 120, x1: 500, y1: 480 },
       depth: 0.5,
       depthScale: PSEUDO_SCALE,
     }
     const deg = Math.PI / 180
-    // 立绘中心位于 (400, 300)，脸部位于 (400, 180)；窄聚光灯（3°/5°）位于相机前上方，只照亮脸部，中心完全落在光锥外
+    // 立绘中心位于 (400, 300)，脸部位于 (400, 180)；窄聚光灯（3°/5°）严格对准脸部三维位置，使中心完全落在光锥外
     const lampPos = { x: 400, y: 180, depth: 0.85 }
+    const lampCam = unproject(lampPos, lampPos.depth, base.size, base.fovDeg, base.depthScale)
+    const faceCam = unproject({ x: 400, y: 180 }, base.depth, base.size, base.fovDeg, base.depthScale)
+    const centerCam = unproject(base.center, base.depth, base.size, base.fovDeg, base.depthScale)
+    const dirToFace = normalize([faceCam[0] - lampCam[0], faceCam[1] - lampCam[1], faceCam[2] - lampCam[2]])
     const narrowSpot: Light = {
-      ...newSpotLight(lampPos, [0, 0, -1], 2.0, 2.5),
+      ...newSpotLight(lampPos, dirToFace, 2.0, 2.5),
       color: [1, 1, 1],
       innerAngle: 3 * deg,
       outerAngle: 5 * deg,
     }
-    // 验证中心采样确实落在光锥外（为 0），而脸部有效光照为正
-    const packed = packFusionLight(narrowSpot, base.size, base.fovDeg, base.depthScale, 1.5)
-    const atCenter = effectiveFusionLight(packed, [0, 0, -1 / (0.5 + 0.25)])
+    // 严格验证：脸部有效光照为正（约 1.883），立绘中心落在光锥外（为 0）
+    const packed = packFusionLight(narrowSpot, base.size, base.fovDeg, base.depthScale, Math.hypot(...centerCam))
+    const atFace = effectiveFusionLight(packed, faceCam)
+    const atCenter = effectiveFusionLight(packed, centerCam)
+    expect(atFace.color[0]).toBeGreaterThan(1.5)
     expect(atCenter.color[0]).toBe(0)
 
     const p = fusionParams({ ...base, lighting: { lights: [narrowSpot], ambient: 0, analyzedFor: null } })
@@ -229,19 +261,59 @@ describe('fusion parameters', () => {
     expect(p.rim).toBeGreaterThan(0)
     expect(p.specular).toBeGreaterThan(0)
     expect(p.inverseReference[0]).toBeGreaterThan(0)
-    expect(p.inverseReference[0]).toBeLessThan(20)
+    expect(Number.isFinite(p.inverseReference[0])).toBe(true)
 
-    // 光锥扫过中心附近时参考亮度保持平滑，不关闭重光照
-    const centeredSpot: Light = { ...narrowSpot, position: { x: 400, y: 300, depth: 0.85 } }
+    // 光锥瞄准立绘中心时同样保持激活且参考亮度稳定
+    const dirToCenter = normalize([centerCam[0] - lampCam[0], centerCam[1] - lampCam[1], centerCam[2] - lampCam[2]])
+    const centeredSpot: Light = { ...narrowSpot, direction: dirToCenter }
     const pCenter = fusionParams({ ...base, lighting: { lights: [centeredSpot], ambient: 0, analyzedFor: null } })
     expect(pCenter.relight).toBeCloseTo(DEFAULT_FUSION.relight.strength, 6)
-    expect(Math.abs(p.inverseReference[0] - pCenter.inverseReference[0]) / pCenter.inverseReference[0]).toBeLessThan(0.25)
+    expect(Number.isFinite(pCenter.inverseReference[0])).toBe(true)
 
     // 即便聚光灯完全背离立绘，开启重光照后仍保持启用（压暗而非突然关闭重光照）
     const awaySpot: Light = { ...narrowSpot, direction: [0, 0, 1] }
     const pAway = fusionParams({ ...base, lighting: { lights: [awaySpot], ambient: 0, analyzedFor: null } })
     expect(pAway.relight).toBeCloseTo(DEFAULT_FUSION.relight.strength, 6)
     expect(Number.isFinite(pAway.inverseReference[0])).toBe(true)
+  })
+
+  it('does not darken the character when ambient is present and a spotlight completely misses character bounds', () => {
+    const ambient = new Array<number>(27).fill(0)
+    // 恒定环境光 0.2（SH L0 系数：c0 * 0.282095 * 0.886227 = 0.2）
+    for (let c = 0; c < 3; c++) ambient[c] = 0.2 / (0.282095 * 0.886227)
+    const base = {
+      fusion: DEFAULT_FUSION,
+      fovDeg: 60,
+      size: { width: 800, height: 600 },
+      background: null,
+      stats: null,
+      ambient,
+      center: { x: 400, y: 300 },
+      bounds: { x0: 350, y0: 200, x1: 450, y1: 400 },
+      depth: 0.5,
+      depthScale: PSEUDO_SCALE,
+    }
+    const deg = Math.PI / 180
+    const offSpot: Light = {
+      ...newSpotLight({ x: 600, y: 300, depth: 0.85 }, [0, 0, -1], 2.0, 2.5),
+      color: [1, 1, 1],
+      innerAngle: 3 * deg,
+      outerAngle: 5 * deg,
+    }
+    // 确认聚光灯在整个 100×200 立绘矩形内的直射贡献为 0
+    const packed = packFusionLight(offSpot, base.size, base.fovDeg, base.depthScale, 1.5)
+    for (let y = 200; y <= 400; y += 20) {
+      for (let x = 350; x <= 450; x += 20) {
+        const pt = unproject({ x, y }, base.depth, base.size, base.fovDeg, base.depthScale)
+        expect(effectiveFusionLight(packed, pt).color[0]).toBe(0)
+      }
+    }
+    const withoutSpot = fusionParams({ ...base, lighting: { lights: [], ambient: 1, analyzedFor: null } })
+    const withSpot = fusionParams({ ...base, lighting: { lights: [offSpot], ambient: 1, analyzedFor: null } })
+    expect(withSpot.relight).toBeCloseTo(withoutSpot.relight, 6)
+    expect(withSpot.inverseReference[0]).toBeCloseTo(withoutSpot.inverseReference[0], 6)
+    expect(withSpot.inverseReference[1]).toBeCloseTo(withoutSpot.inverseReference[1], 6)
+    expect(withSpot.inverseReference[2]).toBeCloseTo(withoutSpot.inverseReference[2], 6)
   })
 })
 

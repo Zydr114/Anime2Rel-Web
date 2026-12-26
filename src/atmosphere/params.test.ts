@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Vec3 } from '@/algo/sh'
-import { normalize } from '@/algo/camera'
+import { normalize, PSEUDO_SCALE } from '@/algo/camera'
 import { LIGHT_TYPE_TAG, newAreaLight, newRimLight, newSpotLight } from '@/lighting/model'
 import { initialDoc } from '@/state/store'
 import { DEFAULT_DUST, DEFAULT_FOG } from './model'
@@ -10,9 +10,11 @@ import {
   DUST_LAYERS,
   dustLayers,
   dustParams,
+  fogLocalLightScatter,
   fogParams,
   fogTransmittance,
   opticalDepth,
+  viewRay,
   type AtmosphereView,
 } from './params'
 
@@ -131,5 +133,33 @@ describe('atmosphere directional lights (spot & area)', () => {
     expect(atmosphereLightDirectionalAtten(sB, sampleInFront)).toBe(0)
     expect(atmosphereLightDirectionalAtten(aF, sampleInFront)).toBeCloseTo(1, 6)
     expect(atmosphereLightDirectionalAtten(aB, sampleInFront)).toBe(0)
+  })
+
+  it('preserves fog scattering when the closest ray point is outside a spotlight cone but the ray enters the cone farther along', () => {
+    const docSize = { width: 800, height: 600 }
+    const deg = Math.PI / 180
+    const scene = { ...initialDoc.scene, fovDeg: 60 }
+    const spot = {
+      ...newSpotLight({ x: 400, y: 300, depth: 0.85 }, [0, 0, -1], 2.0, 2.5),
+      innerAngle: 3 * deg,
+      outerAngle: 5 * deg,
+    }
+    const v = atmosphereView(scene, docSize, PSEUDO_SCALE, [spot])
+    const sLight = v.lights[0]
+    const { dir } = viewRay({ x: 410, y: 300 }, docSize, v.focal)
+    const P = sLight.vector
+    const t0 = P[0] * dir[0] + P[1] * dir[1] + P[2] * dir[2]
+    // 最近点约 1.053 m 落在 5° 光锥外，但 1.5、2、3 m 处均在光锥内
+    expect(t0).toBeCloseTo(1.053, 2)
+    expect(atmosphereLightDirectionalAtten(sLight, [dir[0] * t0, dir[1] * t0, dir[2] * t0])).toBe(0)
+    for (const t of [1.5, 2, 3]) {
+      expect(atmosphereLightDirectionalAtten(sLight, [dir[0] * t, dir[1] * t, dir[2] * t])).toBeCloseTo(1, 6)
+    }
+    // 雾段 [0, 3] 覆盖穿锥区域，分段采样必须产生正散射而不是被最近点清零
+    const scatter = fogLocalLightScatter(sLight, dir, 0, 3, 0.1)
+    expect(scatter).toBeGreaterThan(0)
+    // 翻转 180°（朝向 +Z）后，雾段 [1.2, 3] 完全在灯背侧，散射为 0
+    const flippedView = atmosphereView(scene, docSize, PSEUDO_SCALE, [{ ...spot, direction: [0, 0, 1] }])
+    expect(fogLocalLightScatter(flippedView.lights[0], dir, 1.2, 3, 0.1)).toBe(0)
   })
 })

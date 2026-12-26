@@ -150,7 +150,42 @@ export function atmosphereLightDirectionalAtten(light: AtmosphereLight, samplePo
   return smoothstep(-0.05, 0.15, cosAngle)
 }
 
-/** autoColor：雾色为自动时使用的颜色（线性） */
+/** 点光源光晕核心半径比例与有方向局部光源雾段等角分段数（与 src/engine/atmosphere.ts 一致） */
+const FOG_LAMP_CORE = 0.1
+const FOG_DIR_SAMPLES = 8
+
+/**
+ * 局部光源（point / spot / area）在视线 dir、雾段 [start, distance] 上的散射系数（与 GPU applyFog 严格一致）：
+ * - point 使用闭式积分；
+ * - spot / area 按等角变量 u = atan((t − t0) / c) 在雾段上分段采样方向衰减与消光，避免最近点在锥外时抹掉后续穿锥散射。
+ */
+export function fogLocalLightScatter(light: AtmosphereLight, dir: Vec3, start: number, distance: number, sigma: number): number {
+  if (light.type === 'directional' || distance <= start) return 0
+  const P = light.vector
+  const far = Math.hypot(P[0], P[1], P[2])
+  const t0 = P[0] * dir[0] + P[1] * dir[1] + P[2] * dir[2]
+  const r = far * FOG_LAMP_CORE
+  const p2 = P[0] * P[0] + P[1] * P[1] + P[2] * P[2]
+  const c = Math.sqrt(Math.max(r * r + Math.max(p2 - t0 * t0, 0), 1e-6))
+  const u0 = Math.atan((start - t0) / c)
+  const u1 = Math.atan((distance - t0) / c)
+  const glow = ((far * r) / c) * (u1 - u0)
+  const span = distance - start
+  if (light.type === 'point') {
+    const reach = Math.exp(-sigma * clamp(t0 - start, 0, span))
+    return sigma * glow * reach
+  }
+  let dirWeighted = 0
+  for (let k = 0; k < FOG_DIR_SAMPLES; k++) {
+    const uk = u0 + ((k + 0.5) / FOG_DIR_SAMPLES) * (u1 - u0)
+    const tk = clamp(t0 + c * Math.tan(uk), start, distance)
+    const samplePt: Vec3 = [dir[0] * tk, dir[1] * tk, dir[2] * tk]
+    const attenK = atmosphereLightDirectionalAtten(light, samplePt)
+    const reachK = Math.exp(-sigma * Math.max(tk - start, 0))
+    dirWeighted += attenK * reachK
+  }
+  return sigma * glow * (dirWeighted / FOG_DIR_SAMPLES)
+}
 export function fogParams(fog: FogDoc, autoColor: Vec3): FogParams {
   return {
     sigma: SIGMA_MAX * fog.density * fog.density,
