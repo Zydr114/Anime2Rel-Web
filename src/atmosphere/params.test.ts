@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import type { Vec3 } from '@/algo/sh'
 import { normalize } from '@/algo/camera'
+import { LIGHT_TYPE_TAG, newAreaLight, newRimLight, newSpotLight } from '@/lighting/model'
+import { initialDoc } from '@/state/store'
 import { DEFAULT_DUST, DEFAULT_FOG } from './model'
-import { DUST_LAYERS, dustLayers, dustParams, fogParams, fogTransmittance, opticalDepth, type AtmosphereView } from './params'
+import {
+  atmosphereLightDirectionalAtten,
+  atmosphereView,
+  DUST_LAYERS,
+  dustLayers,
+  dustParams,
+  fogParams,
+  fogTransmittance,
+  opticalDepth,
+  type AtmosphereView,
+} from './params'
 
 const UP: Vec3 = [0, 1, 0]
 const size = { width: 1600, height: 900 }
@@ -80,5 +92,44 @@ describe('dust', () => {
     // 光圈稍有变化时多数层的放大倍数不变，颗粒不会整体跳动
     const nudged = dustLayers(dust, view, { ...blurred, aperture: blurred.aperture * 1.02 })
     expect(nudged.filter((l, k) => l.scale === b[k].scale).length).toBeGreaterThanOrEqual(DUST_LAYERS - 1)
+  })
+})
+
+describe('atmosphere directional lights (spot & area)', () => {
+  it('encodes direction and cone/area parameters so flipping by 180° attenuates back-side scattering', () => {
+    const pos = { x: 800, y: 450, depth: 0.5 }
+    const spotFront = newSpotLight(pos, [0, 0, -1], 1.5, 2.0)
+    const spotFlipped = newSpotLight(pos, [0, 0, 1], 1.5, 2.0)
+    const areaFront = newAreaLight(pos, [0, 0, -1], 1.5, 2.0)
+    const areaFlipped = newAreaLight(pos, [0, 0, 1], 1.5, 2.0)
+    const rim = newRimLight([0, 0.5, -0.8], 2.0)
+
+    const vFront = atmosphereView(initialDoc.scene, size, view.scale, [spotFront, areaFront, rim])
+    const vFlipped = atmosphereView(initialDoc.scene, size, view.scale, [spotFlipped, areaFlipped, rim])
+
+    // 独立轮廓光不参与雾与尘埃散射
+    expect(vFront.lights).toHaveLength(2)
+    expect(vFlipped.lights).toHaveLength(2)
+
+    const [sF, aF] = vFront.lights
+    const [sB, aB] = vFlipped.lights
+    expect(LIGHT_TYPE_TAG[sF.type]).toBe(LIGHT_TYPE_TAG.spot)
+    expect(LIGHT_TYPE_TAG[aF.type]).toBe(LIGHT_TYPE_TAG.area)
+    // 翻转 180° 后方向必须随之反向，参数不再相同
+    expect(sF.direction[2]).toBeCloseTo(-1, 6)
+    expect(sB.direction[2]).toBeCloseTo(1, 6)
+    expect(aF.direction[2]).toBeCloseTo(-1, 6)
+    expect(aB.direction[2]).toBeCloseTo(1, 6)
+    expect(sF.param0).toBeCloseTo(Math.cos(spotFront.innerAngle), 6)
+    expect(sF.param1).toBeCloseTo(Math.cos(spotFront.outerAngle), 6)
+    expect(aF.param0).toBeCloseTo(areaFront.width, 6)
+    expect(aF.param1).toBeCloseTo(areaFront.height, 6)
+
+    // 位于光源正前方 -z 方向的采样点：正向为 1，翻转 180° 后衰减为 0
+    const sampleInFront: Vec3 = [sF.vector[0], sF.vector[1], sF.vector[2] - 2]
+    expect(atmosphereLightDirectionalAtten(sF, sampleInFront)).toBeCloseTo(1, 6)
+    expect(atmosphereLightDirectionalAtten(sB, sampleInFront)).toBe(0)
+    expect(atmosphereLightDirectionalAtten(aF, sampleInFront)).toBeCloseTo(1, 6)
+    expect(atmosphereLightDirectionalAtten(aB, sampleInFront)).toBe(0)
   })
 })

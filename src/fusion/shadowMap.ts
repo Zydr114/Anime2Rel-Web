@@ -28,6 +28,8 @@ export interface ShadowMapParams {
   boxMax: Vec3
   /** 聚光灯外锥角余弦；非聚光灯为 -1（不裁剪） */
   coneCos: number
+  /** 聚光灯真实照射方向（单位向量，用于光锥裁剪，不随投影轴回退而偏转） */
+  coneDir: Vec3
 }
 
 export interface ShadowMapLightInput {
@@ -98,7 +100,7 @@ function basis(forward: Vec3): [Vec3, Vec3] {
   return [e1, cross(forward, e1)]
 }
 
-type Frame = Pick<ShadowMapParams, 'projection' | 'light' | 'e1' | 'e2' | 'forward' | 'coneCos'>
+type Frame = Pick<ShadowMapParams, 'projection' | 'light' | 'e1' | 'e2' | 'forward' | 'coneCos' | 'coneDir'>
 
 /** 相机空间的点 → 光源空间 (a, b, s) */
 function toLight(f: Frame, x: Vec3): Vec3 {
@@ -122,11 +124,14 @@ export function shadowMapParams(light: ShadowMapLightInput, corners: readonly Ve
       [0, 0, 0],
     )
     const toCenter = unit(sub(center, light.vector))
-    // 聚光灯优先沿光锥轴投影（若占据体积完全位于锥轴前方），否则回退至指向体积中心
+    // 聚光灯优先沿光锥轴投影（若占据体积完全位于锥轴前方），否则回退至指向体积中心；
+    // 真实光锥方向 coneDir 始终保持为聚光灯方向，不随投影轴回退而偏转
     let forward = toCenter
     let coneCos = -1
+    let coneDir = toCenter
     if (light.direction) {
       const spotAxis = unit(light.direction)
+      coneDir = spotAxis
       if (corners.every((c) => dot(sub(c, light.vector), spotAxis) >= MAX_OFF_AXIS * Math.hypot(...sub(c, light.vector)))) {
         forward = spotAxis
       }
@@ -136,11 +141,11 @@ export function shadowMapParams(light: ShadowMapLightInput, corners: readonly Ve
     }
     if (corners.some((c) => dot(sub(c, light.vector), forward) < MAX_OFF_AXIS * Math.hypot(...sub(c, light.vector)))) return null
     const [e1, e2] = basis(forward)
-    frame = { projection: 'perspective', light: light.vector, e1, e2, forward, coneCos }
+    frame = { projection: 'perspective', light: light.vector, e1, e2, forward, coneCos, coneDir }
   } else {
     const forward = unit([-light.vector[0], -light.vector[1], -light.vector[2]])
     const [e1, e2] = basis(forward)
-    frame = { projection: 'ortho', light: forward, e1, e2, forward, coneCos: -1 }
+    frame = { projection: 'ortho', light: forward, e1, e2, forward, coneCos: -1, coneDir: forward }
   }
   const coords = corners.map((c) => toLight(frame, c))
   const span = (k: number): [number, number] => {

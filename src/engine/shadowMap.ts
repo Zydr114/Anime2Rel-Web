@@ -34,6 +34,8 @@ export function createShadowMapUniforms() {
     projection: uniform(0),
     /** 聚光灯外锥角余弦；非聚光灯为 -1（不裁剪） */
     coneCos: uniform(-1),
+    /** 聚光灯真实照射方向（仅用于光锥裁剪，与可能回退的投影轴 forward 解耦） */
+    coneDir: uniform(new THREE.Vector3(0, 0, -1)),
     light: v3(),
     e1: uniform(new THREE.Vector3(1, 0, 0)),
     e2: uniform(new THREE.Vector3(0, 1, 0)),
@@ -158,8 +160,8 @@ export function shadowLookup(u: ShadowMapUniforms, map: TextureNode, x: Vec3Node
     .mul(smoothstep(0, border, float(1).sub(uv.x)))
     .mul(smoothstep(0, border, uv.y))
     .mul(smoothstep(0, border, float(1).sub(uv.y)))
-  // 聚光灯外锥角裁剪（coneCos <= -0.99 时恒为 1）
-  const coneCosVal = dot(normalize(y), u.forward)
+  // 聚光灯外锥角裁剪（coneCos <= -0.99 时恒为 1）；使用真实光锥轴 coneDir 避免回退投影方向误裁锥内受影点
+  const coneCosVal = dot(normalize(y), u.coneDir)
   const inCone = select(u.coneCos.greaterThan(-0.99), smoothstep(u.coneCos, min(u.coneCos.add(0.05), 1.0), coneCosVal), float(1))
   // 贴图坐标 1 对应的米数：透视投影按受影点的距离换算
   const metres = u.rect.z.mul(select(isPerspective, s, float(1)))
@@ -187,6 +189,7 @@ export function applyShadowMapParams(u: ShadowMapUniforms, params: ShadowParams)
   if (!map) return
   u.projection.value = map.projection === 'perspective' ? 1 : 0
   u.coneCos.value = map.coneCos
+  u.coneDir.value.set(...map.coneDir)
   u.light.value.set(...map.light)
   u.e1.value.set(...map.e1)
   u.e2.value.set(...map.e2)

@@ -330,7 +330,7 @@ export function FusionPanel() {
                     })
                   }}
                 />
-                {!activeSpec.capabilities.hasTarget && (
+                {activeLight.type === 'directional' && (
                   <SwitchRow
                     label="背光方向"
                     description="在地面水平面内翻转至人物后方，适合逆光轮廓光"

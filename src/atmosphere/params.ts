@@ -3,11 +3,11 @@
  * 距离按深度校准换算成米，视线方向、离地高度按相机标定计算（相机空间：x 右、y 上、z 指向相机）。
  */
 import { inverseDepth, normalize, sceneDepth, unproject, type DepthScale } from '@/algo/camera'
-import type { Point, Size } from '@/algo/geometry'
+import { clamp, type Point, type Size } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
 import { hexToLinear } from '@/algo/color'
 import { cameraFocal, cameraUp, type SceneSpatialDoc } from '@/spatial/camera'
-import { hasLightPosition, type Light } from '@/lighting/model'
+import type { Light } from '@/lighting/model'
 import { circleOfConfusion } from '@/focus/dof'
 import type { FocusDoc } from '@/focus/model'
 import type { DustParams as DustDoc, FogParams as FogDoc } from './model'
@@ -28,11 +28,17 @@ export const DUST_LAYERS = 8
 /** 着色时最多查看周围 (2 × 2 + 1)² 个单元 */
 const DUST_REACH_MAX = 2
 
-/** 照亮雾和尘埃的光源：方向光为指向光源的单位向量，点光源为相机空间的位置（米）；颜色已乘以强度 */
+/** 照亮雾和尘埃的光源：方向光为指向光源的单位向量，局部光源为相机空间位置（米）并携带照射方向与光锥/面光源参数；颜色已乘以强度 */
 export interface AtmosphereLight {
-  type: Light['type']
+  type: Exclude<Light['type'], 'rim'>
   vector: Vec3
   color: Vec3
+  /** 照射方向（spot 为光锥轴单位向量，area 为发光面法线单位向量；directional/point 为参考方向） */
+  direction: Vec3
+  /** spot: cos(innerAngle)，area: width，其余: -1 */
+  param0: number
+  /** spot: cos(outerAngle)，area: height，其余: -1 */
+  param1: number
 }
 
 /** 雾和尘埃共用的场景信息 */
@@ -76,13 +82,72 @@ export function atmosphereView(
     focal: cameraFocal(scene, size),
     docLong: Math.max(size.width, size.height),
     lights: lights
-      .filter((l) => l.enabled && l.intensity > 0 && l.type !== 'rim')
-      .map((l) => ({
-        type: l.type,
-        vector: hasLightPosition(l) ? unproject(l.position, l.position.depth, size, scene.fovDeg, scale) : l.direction,
-        color: l.color.map((c) => c * l.intensity) as Vec3,
-      })),
+      .filter((l): l is Exclude<Light, { type: 'rim' }> => l.enabled && l.intensity > 0 && l.type !== 'rim')
+      .map((l): AtmosphereLight => {
+        const color = l.color.map((c) => c * l.intensity) as Vec3
+        switch (l.type) {
+          case 'directional': {
+            const dir = normalize(l.direction)
+            return { type: 'directional', vector: dir, color, direction: dir, param0: -1, param1: -1 }
+          }
+          case 'point':
+            return {
+              type: 'point',
+              vector: unproject(l.position, l.position.depth, size, scene.fovDeg, scale),
+              color,
+              direction: [0, 0, -1],
+              param0: -1,
+              param1: -1,
+            }
+          case 'spot': {
+            const inner = clamp(l.innerAngle, 0.01, Math.PI / 2 - 0.02)
+            const outer = clamp(Math.max(l.outerAngle, inner + 0.01), inner + 0.01, Math.PI / 2)
+            return {
+              type: 'spot',
+              vector: unproject(l.position, l.position.depth, size, scene.fovDeg, scale),
+              color,
+              direction: normalize(l.direction),
+              param0: Math.cos(inner),
+              param1: Math.cos(outer),
+            }
+          }
+          case 'area':
+            return {
+              type: 'area',
+              vector: unproject(l.position, l.position.depth, size, scene.fovDeg, scale),
+              color,
+              direction: normalize(l.direction),
+              param0: l.width,
+              param1: l.height,
+            }
+        }
+      }),
   }
+}
+
+const smoothstep = (edge0: number, edge1: number, x: number): number => {
+  const t = clamp((x - edge0) / Math.max(edge1 - edge0, 1e-6), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+
+/**
+ * 局部光源（spot / area）在相机空间采样点 samplePoint 处的方向衰减因子（与 GPU src/engine/atmosphere.ts 一致）：
+ * - directional / point：恒为 1；
+ * - spot：按光锥内外角余弦 smoothstep(cosOuter, cosInner, dot(fromLight, direction))；
+ * - area：按发光面正反面朝向 smoothstep(-0.05, 0.15, dot(fromLight, direction))。
+ */
+export function atmosphereLightDirectionalAtten(light: AtmosphereLight, samplePoint: Vec3): number {
+  if (light.type === 'directional' || light.type === 'point') return 1
+  const dx = samplePoint[0] - light.vector[0]
+  const dy = samplePoint[1] - light.vector[1]
+  const dz = samplePoint[2] - light.vector[2]
+  const dist = Math.hypot(dx, dy, dz)
+  if (dist < 1e-6) return 1
+  const cosAngle = (dx * light.direction[0] + dy * light.direction[1] + dz * light.direction[2]) / dist
+  if (light.type === 'spot') {
+    return smoothstep(light.param1, light.param0, cosAngle)
+  }
+  return smoothstep(-0.05, 0.15, cosAngle)
 }
 
 /** autoColor：雾色为自动时使用的颜色（线性） */

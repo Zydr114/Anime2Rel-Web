@@ -6,12 +6,12 @@ import * as THREE from 'three/webgpu'
 import { abs, atan, cos, dot, exp, float, floor, Fn, If, Loop, length, max, min, mix, mod, mx_fractal_noise_float, pow, saturate, select, smoothstep, sqrt, uint, uniform, uniformArray, vec2, vec3 } from 'three/tsl'
 import { dustLayers, DUST_LAYERS } from '@/atmosphere/params'
 import type { AtmosphereParams } from '@/atmosphere/service'
-import { MAX_LIGHTS } from '@/lighting/model'
+import { LIGHT_TYPE_TAG, MAX_LIGHTS } from '@/lighting/model'
 import { cocPx, type DofUniforms } from './dof'
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from './nodes'
 
-/** 每个光源占两个 vec4：(类型, 方向或位置)、(颜色 × 强度, 0)；类型 0 为方向光、1 为点光源 */
-const LIGHT_VEC4S = 2
+/** 每个光源占三个 vec4：(typeTag, 方向或位置)、(颜色 × 强度, param0)、(照射方向, param1) */
+const LIGHT_VEC4S = 3
 type IntNode = THREE.Node<'int'>
 type UintNode = THREE.Node<'uint'>
 /** 雾的 HG 相函数的各向异性参数：前向散射，看向光源的方向最亮 */
@@ -93,10 +93,21 @@ function loop(name: string, start: number | IntNode, end: number | IntNode, body
   Loop(param as unknown as Parameters<typeof Loop>[0], ((inputs: Record<string, IntNode>) => body(inputs[name])) as never)
 }
 
-/** 第 i 个光源的两个 vec4 */
-export function lightAt(u: AtmosphereUniforms, i: IntNode): { head: Vec4Node; color: Vec3Node } {
+/** 第 i 个光源的三个 vec4 */
+export function lightAt(u: AtmosphereUniforms, i: IntNode): { head: Vec4Node; color: Vec3Node; p0: FloatNode; dir: Vec3Node; p1: FloatNode } {
   const base = i.mul(LIGHT_VEC4S)
-  return { head: u.lights.element(base) as unknown as Vec4Node, color: (u.lights.element(base.add(1)) as unknown as Vec4Node).xyz }
+  const head = u.lights.element(base) as unknown as Vec4Node
+  const col = u.lights.element(base.add(1)) as unknown as Vec4Node
+  const aux = u.lights.element(base.add(2)) as unknown as Vec4Node
+  return { head, color: col.xyz, p0: col.w, dir: aux.xyz, p1: aux.w }
+}
+
+/** 局部光源（point=1, spot=2, area=3）在方向 fromLight 上的方向衰减（与 atmosphereLightDirectionalAtten 一致） */
+function localLightDirectionalAtten(typeTag: FloatNode, lightDir: Vec3Node, fromLight: Vec3Node, p0: FloatNode, p1: FloatNode): FloatNode {
+  const cosAngle = dot(fromLight, lightDir)
+  const spotAtten = smoothstep(p1, p0, cosAngle)
+  const areaAtten = smoothstep(-0.05, 0.15, cosAngle)
+  return select(typeTag.lessThan(1.5), float(1), select(typeTag.lessThan(2.5), spotAtten, areaAtten))
 }
 
 /** 归一化逆深度 → 沿光轴的距离（米） */
@@ -149,7 +160,7 @@ export function applyFog(u: AtmosphereUniforms, input: FogInput): Vec3Node {
         // 视线上的平均消光系数，用于点光源
         const sigma = tau.div(max(span, 1e-4))
         loop('light', 0, u.lightCount, (light) => {
-          const { head, color } = lightAt(u, light)
+          const { head, color, p0, dir: lightDir, p1 } = lightAt(u, light)
           If(head.x.lessThan(0.5), () => {
             scatter.addAssign(color.mul(phase(dot(dir, head.yzw), FOG_PHASE_G)).mul(float(1).sub(T)))
           }).Else(() => {
@@ -161,7 +172,13 @@ export function applyFog(u: AtmosphereUniforms, input: FogInput): Vec3Node {
             const c = sqrt(max(r.mul(r).add(max(dot(P, P).sub(t0.mul(t0)), 0)), 1e-6))
             const glow = far.mul(r).div(c).mul(atan(distance.sub(t0).div(c)).sub(atan(s.sub(t0).div(c))))
             const reach = exp(sigma.negate().mul(min(max(t0.sub(s), 0), span)))
-            scatter.addAssign(color.mul(sigma.mul(glow).mul(reach)))
+            // 聚光灯按光锥衰减、面光源按发光面正面衰减（在视线上最亮处取样）
+            const tSample = min(max(t0, s), distance)
+            const delta = dir.mul(tSample).sub(P)
+            const dLen = length(delta)
+            const fromLight = select(dLen.greaterThan(1e-3), delta.div(max(dLen, 1e-4)), dir.negate())
+            const dirAtten = localLightDirectionalAtten(head.x, lightDir, fromLight, p0, p1)
+            scatter.addAssign(color.mul(sigma.mul(glow).mul(reach).mul(dirAtten)))
           })
         })
       })
@@ -224,12 +241,14 @@ export function dustLight(u: AtmosphereUniforms, dof: DofUniforms, input: DustIn
         const X = dir.mul(distance)
         const light = sun.toVar()
         loop('lamp', 0, u.lightCount, (lamp) => {
-          const { head, color } = lightAt(u, lamp)
+          const { head, color, p0, dir: lightDir, p1 } = lightAt(u, lamp)
           If(head.x.greaterThan(0.5), () => {
             const toLamp = head.yzw.sub(X)
             const d = length(toLamp)
             const k = float(1).div(float(1).add(d.div(max(length(X), 1e-4)).pow(2)))
-            light.addAssign(color.mul(phase(dot(dir, toLamp.div(max(d, 1e-4))), DUST_PHASE_G)).mul(k))
+            const fromLamp = toLamp.negate().div(max(d, 1e-4))
+            const dirAtten = localLightDirectionalAtten(head.x, lightDir, fromLamp, p0, p1)
+            light.addAssign(color.mul(phase(dot(dir, toLamp.div(max(d, 1e-4))), DUST_PHASE_G)).mul(k).mul(dirAtten))
           })
         })
         const T = select(u.fog.greaterThan(0.5), exp(opticalDepth(u, dir, distance).tau.negate()), float(1))
@@ -298,8 +317,9 @@ export function applyAtmosphereParams(
   u.lightCount.value = lights.length
   const array = u.lights.array as THREE.Vector4[]
   lights.forEach((l, i) => {
-    array[i * LIGHT_VEC4S].set(l.type === 'directional' ? 0 : 1, ...l.vector)
-    array[i * LIGHT_VEC4S + 1].set(...l.color, 0)
+    array[i * LIGHT_VEC4S].set(LIGHT_TYPE_TAG[l.type], ...l.vector)
+    array[i * LIGHT_VEC4S + 1].set(...l.color, l.param0)
+    array[i * LIGHT_VEC4S + 2].set(...l.direction, l.param1)
   })
   if (fog) {
     u.sigma.value = fog.sigma

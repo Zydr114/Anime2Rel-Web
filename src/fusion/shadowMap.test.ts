@@ -35,6 +35,38 @@ describe('shadow map', () => {
     }
   })
 
+  it('keeps true spotlight coneDir when forward falls back to box center so in-cone receivers are not clipped', () => {
+    // 复现审查用例：外锥角 10°，灯在 [0, 1, -4] 瞄准脚部 [0, 0, -5]；包围盒包含头顶，导致投影轴 forward 回退到包围盒中心
+    const lightPos: Vec3 = [0, 1, -4]
+    const feet: Vec3 = [0, 0, -5]
+    const rawDir: Vec3 = [feet[0] - lightPos[0], feet[1] - lightPos[1], feet[2] - lightPos[2]]
+    const len = Math.hypot(...rawDir)
+    const spotDir: Vec3 = [rawDir[0] / len, rawDir[1] / len, rawDir[2] / len]
+    const outerAngle = (10 * Math.PI) / 180
+    // 包围盒从脚部 y=0 延伸到头顶 y=2.2，使头顶角点相对 spotDir 偏角过大而触发 forward 回退
+    const tallCorners: Vec3[] = [
+      [-0.3, 0, -5.1],
+      [0.3, 0, -5.1],
+      [-0.3, 2.2, -5.1],
+      [0.3, 2.2, -5.1],
+      [-0.3, 0, -4.9],
+      [0.3, 0, -4.9],
+      [-0.3, 2.2, -4.9],
+      [0.3, 2.2, -4.9],
+    ]
+    const params = shadowMapParams({ projection: 'perspective', vector: lightPos, direction: spotDir, outerAngle }, tallCorners)!
+    expect(params).not.toBeNull()
+    // 确认 forward 确实发生了回退（与真实光锥轴不同）
+    const forwardDotSpot = params.forward[0] * spotDir[0] + params.forward[1] * spotDir[1] + params.forward[2] * spotDir[2]
+    expect(forwardDotSpot).toBeLessThan(params.coneCos)
+    // 但用于光锥裁剪的 coneDir 仍为真实聚光灯方向，脚部在光锥轴上不会被裁掉
+    expect(params.coneDir[0]).toBeCloseTo(spotDir[0], 6)
+    expect(params.coneDir[1]).toBeCloseTo(spotDir[1], 6)
+    expect(params.coneDir[2]).toBeCloseTo(spotDir[2], 6)
+    const feetCos = spotDir[0] * params.coneDir[0] + spotDir[1] * params.coneDir[1] + spotDir[2] * params.coneDir[2]
+    expect(feetCos).toBeGreaterThan(params.coneCos)
+  })
+
   it('maps texel rays back onto their own texel', () => {
     for (const light of [
       { projection: 'ortho' as const, vector: [0, 0.7, 0.71] as Vec3 },

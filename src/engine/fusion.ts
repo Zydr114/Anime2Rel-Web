@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three/webgpu'
 import { abs, atan, cos, dFdx, dFdy, dot, exp, float, hash, int, length, log2, max, min, mix, normalize, pow, saturate, select, sin, smoothstep, texture, textureSize, uniform, vec2, vec3, vec4 } from 'three/tsl'
-import { RIM_WIDTH } from '@/fusion/normals'
+import { RIM_DIST_RANGE, RIM_WIDTH } from '@/fusion/normals'
 import { FUSION_LIGHTS, type FusionParams } from '@/fusion/params'
 import type { ShadowParams } from '@/fusion/shadow'
 import { evalSh, fromOklab, sampleAt, srgbDecode, srgbEncode, toOklab, type FloatNode, type TextureNode, type TileMapping, type Vec3Node, type Vec4Node } from './nodes'
@@ -191,6 +191,11 @@ export function createFusionNode(input: FusionNodeInput) {
   let rimLight: Vec3Node = vec3(0)
   let standaloneRimLight: Vec3Node = vec3(0)
   let specLight: Vec3Node = vec3(0)
+  // 轮廓光的边缘带从外描边内侧算起，宽度随局部粗细变化；a 通道保留 RIM_DIST_RANGE 倍距离以支持独立轮廓光宽度 > 1
+  const rimEdge = float(1).sub(rimTex.r).pow(2)
+  const rimEdgeDist = select(rimTex.r.lessThan(0.99), rimTex.r, max(rimTex.r, rimTex.a.mul(RIM_DIST_RANGE)))
+  const ndotvInv = float(1).sub(saturate(dot(N, V)))
+  const fresnel = max(pow(ndotvInv, 2), rimEdge)
   u.lights.forEach((l, i) => {
     const ev = evalTaggedLight(l, P, N, V)
     const softness = l.params.x
@@ -206,9 +211,12 @@ export function createFusionNode(input: FusionNodeInput) {
     const viewDot = dot(ev.dir, V)
     const side = mix(saturate(dot(nxy, lxy)), 1, saturate(viewDot.negate()))
     rimLight = rimLight.add(color.mul(side).mul(saturate(viewDot.mul(-0.7).add(0.3))))
-    // 独立轮廓光（typeTag === 4）：绕过漫反射 irradiance 与高光，直通轮廓光通道并按 width / wrap 控制
+    // 独立轮廓光（typeTag === 4）：绕过漫反射 irradiance 与高光，按各自 width 缩放边缘带距离与菲涅尔曲线
+    const rimW = max(l.params.z, 0.05)
+    const lightRimEdge = float(1).sub(saturate(rimEdgeDist.div(rimW))).pow(2)
+    const lightFresnel = max(pow(ndotvInv, float(2).div(rimW)), lightRimEdge)
     const rimSide = mix(saturate(dot(nxy, lxy)), 1, saturate(l.params.w))
-    standaloneRimLight = standaloneRimLight.add(l.color.mul(rimSide).mul(l.params.z).mul(ev.isRim))
+    standaloneRimLight = standaloneRimLight.add(l.color.mul(rimSide).mul(lightFresnel).mul(ev.isRim))
     // 高光：按透视视线与光源软硬度调整粗糙度并能量归一化，背向光源处平滑截断避免漏光
     const hVec = normalize(ev.specDir.add(V))
     const shininess = mix(48, 12, softness)
@@ -233,22 +241,19 @@ export function createFusionNode(input: FusionNodeInput) {
     .div(5)
   // 平方让混合集中在最外侧，避免整条边缘带发灰
   const edge = saturate(alpha.mul(float(1).sub(blurredAlpha)).mul(2)).pow(2)
-  // 轮廓光的边缘带从外描边内侧算起，宽度随局部粗细变化
-  const rimEdge = float(1).sub(rimTex.r).pow(2)
   // 立绘缩小到一个像素盖住多个引导像素时，最外一个像素不加轮廓光，留住描边或剪影本身的颜色，不形成一圈亮边
   const rimSize = vec2(textureSize(rimTex, int(0)) as unknown as THREE.Node<'ivec2'>)
   const guideUV = charUV.mul(rimSize)
   const footprint = max(length(dFdx(guideUV)), length(dFdy(guideUV)))
   const margin = max(footprint.sub(1), 0)
-  const silhouette = rimTex.a.mul(u.rimLong.mul(RIM_WIDTH))
+  const silhouette = rimTex.a.mul(u.rimLong.mul(RIM_WIDTH * RIM_DIST_RANGE))
   const outer = saturate(silhouette.sub(margin).div(max(margin, 1e-3)))
 
   // 轮廓光同时看法线和剪影：合成法线在轮廓处不一定贴近像平面
   const ratio = irradiance.mul(u.inverseReference).clamp(0, 4)
-  const fresnel = max(pow(float(1).sub(saturate(dot(N, V))), 2), rimEdge)
   // 亮度以立绘中间调为基准（约为中间调的 2 倍），一半取立绘本身的颜色；独立轮廓光直通同一线稿保护与软限幅管道
-  const rimCombined = rimLight.mul(u.rim).add(standaloneRimLight.mul(u.standaloneRim))
-  const rimRaw = rimCombined.mul(fresnel.mul(lineMask).mul(outer)).mul(mix(vec3(u.mid), matched, 0.5).mul(2))
+  const rimCombined = rimLight.mul(u.rim).mul(fresnel).add(standaloneRimLight.mul(u.standaloneRim))
+  const rimRaw = rimCombined.mul(lineMask.mul(outer)).mul(mix(vec3(u.mid), matched, 0.5).mul(2))
   // 亮度软限制在立绘本身亮度（不低于中间调）的 3 倍以内：逆光很强时不会饱和成一圈白边，一般强度下不变
   const rimY = dot(rimRaw, LUMA)
   const knee = max(dot(matched, LUMA), u.mid).mul(1.5)

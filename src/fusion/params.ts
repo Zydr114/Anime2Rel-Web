@@ -279,6 +279,97 @@ export interface FusionInputs {
   depthScale: DepthScale
 }
 
+/**
+ * 为局部光源（spot / area）在立绘平面上寻找稳定的参考照度样本：
+ * 结合立绘中心、周围环采样点及光轴与立绘平面的交点，避免窄聚光灯照到脸部却错过中心时 S_ref 塌陷或关闭重光照。
+ */
+function referenceFusionLight(light: FusionLight, at: Vec3, planeRadius: number): { direction: Vec3; color: Vec3 } {
+  if (light.typeTag !== LIGHT_TYPE_TAG.spot && light.typeTag !== LIGHT_TYPE_TAG.area) {
+    return effectiveFusionLight(light, at)
+  }
+  let best = effectiveFusionLight(light, at)
+  let bestLuma = luminance(best.color)
+  const consider = (p: Vec3) => {
+    const cand = effectiveFusionLight(light, p)
+    const luma = luminance(cand.color)
+    if (luma > bestLuma) {
+      best = cand
+      bestLuma = luma
+    }
+  }
+  const clampToPlane = (x: number, y: number): Vec3 => {
+    const dx = x - at[0]
+    const dy = y - at[1]
+    const d = Math.hypot(dx, dy)
+    if (d > planeRadius && d > 1e-6) {
+      const k = planeRadius / d
+      return [at[0] + dx * k, at[1] + dy * k, at[2]]
+    }
+    return [x, y, at[2]]
+  }
+  // 1. 光轴与立绘平面 z = at[2] 的交点（聚光灯瞄准立绘局部时直接命中亮斑中心）
+  const dz = light.direction[2]
+  if (Math.abs(dz) > 1e-4) {
+    const t = (at[2] - light.position[2]) / dz
+    if (t > 0) {
+      consider(clampToPlane(light.position[0] + light.direction[0] * t, light.position[1] + light.direction[1] * t))
+    }
+  }
+  // 2. 光轴上距立绘中心最近的点在立绘平面上的投影（覆盖几乎平行于立绘平面的侧打光）
+  const relAt: Vec3 = [at[0] - light.position[0], at[1] - light.position[1], at[2] - light.position[2]]
+  const tProj = Math.max(0, dot(relAt, light.direction))
+  consider(clampToPlane(light.position[0] + light.direction[0] * tProj, light.position[1] + light.direction[1] * tProj))
+  // 3. 立绘平面周围 8 方位采样点
+  const r = planeRadius * 0.35
+  const rDiag = r * Math.SQRT1_2
+  const offsets: [number, number][] = [
+    [r, 0],
+    [-r, 0],
+    [0, r],
+    [0, -r],
+    [rDiag, rDiag],
+    [-rDiag, rDiag],
+    [rDiag, -rDiag],
+    [-rDiag, -rDiag],
+  ]
+  for (const [ox, oy] of offsets) {
+    consider([at[0] + ox, at[1] + oy, at[2]])
+  }
+  return best
+}
+
+/** 局部光源完全未命中立绘采样点时的稳定参考亮度回退（按距离衰减估算，不施加锥角/背向裁剪） */
+function fallbackReferenceLight(light: FusionLight, at: Vec3): { direction: Vec3; color: Vec3 } {
+  if (light.typeTag === LIGHT_TYPE_TAG.directional) {
+    return { direction: light.direction, color: light.color }
+  }
+  if (light.typeTag === LIGHT_TYPE_TAG.rim) {
+    return { direction: light.direction, color: [0, 0, 0] }
+  }
+  const v: Vec3 = [light.position[0] - at[0], light.position[1] - at[1], light.position[2] - at[2]]
+  const k = pointAttenuation(Math.hypot(...v), light.params[1])
+  return { direction: normalize(v), color: [light.color[0] * k, light.color[1] * k, light.color[2] * k] }
+}
+
+/** 计算一组参考光源 + 环境光在正面半球上的平均照度 S_ref */
+function hemisphereReference(
+  ambient: ShRgb,
+  samples: readonly { direction: Vec3; color: Vec3; softness: number }[],
+  style: RelightStyle,
+  cel: { threshold: number; softness: number },
+): Vec3 {
+  const reference: Vec3 = [0, 0, 0]
+  for (const n of HEMISPHERE) {
+    const s = evalSh(ambient, n).map((v) => Math.max(0, v))
+    for (const l of samples) {
+      const d = styleDiffuse(style, n[0] * l.direction[0] + n[1] * l.direction[1] + n[2] * l.direction[2], l.softness, cel)
+      for (let c = 0; c < 3; c++) s[c] += l.color[c] * d
+    }
+    for (let c = 0; c < 3; c++) reference[c] += s[c] / HEMISPHERE.length
+  }
+  return reference
+}
+
 export function fusionParams(input: FusionInputs): FusionParams {
   const { fusion, lighting, size, background, stats, fovDeg } = input
   const { colorMatch: cm, relight: rl, edge } = fusion
@@ -305,26 +396,28 @@ export function fusionParams(input: FusionInputs): FusionParams {
   const lights: FusionLight[] = enabled.map((l) => packFusionLight(l, size, fovDeg, scale, referenceDistance, visibility))
   const ambient = Float64Array.from(input.ambient ?? new Array<number>(27).fill(0), (v) => v * lighting.ambient)
 
-  // S_ref：立绘中心处的光照在正面半球上的平均（显式排除独立轮廓光 typeTag === 4）
+  const D = sceneDepth(input.depth, scale)
+  const planeK = D / focalLength(size.width, size.height, fovDeg)
+  const planeRadius = Math.max(Math.min(size.width, size.height) * planeK * 0.5, 0.5)
+
+  // S_ref：立绘平面上的光照在正面半球上的平均（显式排除独立轮廓光 typeTag === 4）
   const cel = { threshold: rl.celThreshold, softness: rl.celSoftness }
   const diffuseLights = lights.filter((l) => l.typeTag !== LIGHT_TYPE_TAG.rim)
-  const atCenter = diffuseLights.map((l) => ({ ...effectiveFusionLight(l, at), softness: l.params[0] }))
-  const reference: Vec3 = [0, 0, 0]
-  for (const n of HEMISPHERE) {
-    const s = evalSh(ambient, n).map((v) => Math.max(0, v))
-    for (const l of atCenter) {
-      const d = styleDiffuse(rl.style, n[0] * l.direction[0] + n[1] * l.direction[1] + n[2] * l.direction[2], l.softness, cel)
-      for (let c = 0; c < 3; c++) s[c] += l.color[c] * d
-    }
-    for (let c = 0; c < 3; c++) reference[c] += s[c] / HEMISPHERE.length
+  const hasDiffuseLights = diffuseLights.some((l) => luminance(l.color) > 1e-6)
+  const refSamples = diffuseLights.map((l) => ({ ...referenceFusionLight(l, at, planeRadius), softness: l.params[0] }))
+  let reference = hemisphereReference(ambient, refSamples, rl.style, cel)
+  let refLuma = luminance(reference)
+  // 若存在激活的非轮廓光源，但采样点均落在锥外/背面，则回退到无裁剪的距离参考亮度，避免重光照意外关闭或分母发散
+  if (refLuma <= 1e-4 && hasDiffuseLights) {
+    const fallbackSamples = diffuseLights.map((l) => ({ ...fallbackReferenceLight(l, at), softness: l.params[0] }))
+    reference = hemisphereReference(ambient, fallbackSamples, rl.style, cel)
+    refLuma = luminance(reference)
   }
-  const refLuma = luminance(reference)
   // 某个通道几乎没有光时不放大该通道的比值
   const floor = Math.max(...reference) * 0.05
   const inverseReference = reference.map((v) => 1 / Math.max(v, floor, 1e-6)) as Vec3
-  const lit = refLuma > 1e-4
+  const lit = refLuma > 1e-4 || hasDiffuseLights
 
-  const D = sceneDepth(input.depth, scale)
   return {
     cat,
     tone,
@@ -339,11 +432,11 @@ export function fusionParams(input: FusionInputs): FusionParams {
     inverseReference,
     ambient,
     lights,
-    plane: { k: D / focalLength(size.width, size.height, fovDeg), depth: D },
+    plane: { k: planeK, depth: D },
     referenceDistance,
-    rim: lit ? rl.rim / refLuma : 0,
+    rim: lit && refLuma > 1e-6 ? rl.rim / refLuma : 0,
     standaloneRim: 1 / Math.max(refLuma, 0.25),
-    specular: lit ? rl.specular / refLuma : 0,
+    specular: lit && refLuma > 1e-6 ? rl.specular / refLuma : 0,
     mid: tone.ys[1] ** 3,
 
     lightWrap: edge.lightWrap,

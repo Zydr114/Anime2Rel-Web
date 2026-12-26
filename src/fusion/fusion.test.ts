@@ -15,8 +15,8 @@ import {
 import type { DepthResult } from '@/depth/protocol'
 import { initialDoc, type DocState } from '@/state/store'
 import { DEFAULT_FUSION } from './model'
-import { characterNormals, inflateNormals, lineArtMask, rimMap } from './normals'
-import { fusionParams, toneCurve } from './params'
+import { characterNormals, inflateNormals, lineArtMask, RIM_DIST_RANGE, RIM_WIDTH, rimMap } from './normals'
+import { effectiveFusionLight, fusionParams, packFusionLight, toneCurve } from './params'
 import { characterDepth, characterGround } from './placement'
 import { ROW_BINS, type CharacterInfo } from './protocol'
 import { shadowParams } from './shadow'
@@ -96,6 +96,14 @@ describe('character normals', () => {
     // 描边处 g / b 为 0，内部为 1
     expect(rim[(64 * w + 118) * 4 + 1]).toBe(0)
     expect(rim[(64 * w + 100) * 4 + 1]).toBe(255)
+    // a 通道保留 RIM_DIST_RANGE 倍距离，使宽度倍率 > 1 时在 1× 边缘带之外仍有梯度
+    const maxW = RIM_WIDTH * w
+    const dist1x = rim[(64 * w + Math.round(120 - maxW)) * 4 + 3] / 255
+    const dist2x = rim[(64 * w + Math.round(120 - maxW * 2)) * 4 + 3] / 255
+    expect(dist1x).toBeGreaterThan(0.1)
+    expect(dist1x).toBeLessThan(0.6)
+    expect(dist2x).toBeGreaterThan(dist1x + 0.15)
+    expect(dist2x * RIM_DIST_RANGE).toBeGreaterThan(1.5)
   })
 })
 
@@ -188,6 +196,52 @@ describe('fusion parameters', () => {
     const mixed = fusionParams({ ...base, lighting: { ...DEFAULT_LIGHTING, lights: [spot, area] } })
     expect(mixed.relight).toBeGreaterThan(0)
     expect(mixed.lights.map((l) => l.typeTag)).toEqual([LIGHT_TYPE_TAG.spot, LIGHT_TYPE_TAG.area])
+  })
+
+  it('keeps relighting active with stable reference when a narrow spotlight hits the face but misses the character center', () => {
+    const base = {
+      fusion: { ...DEFAULT_FUSION, relight: { ...DEFAULT_FUSION.relight, specular: 0.5 } },
+      fovDeg: 60,
+      size: { width: 800, height: 600 },
+      background: null,
+      stats: null,
+      ambient: undefined,
+      center: { x: 400, y: 300 },
+      depth: 0.5,
+      depthScale: PSEUDO_SCALE,
+    }
+    const deg = Math.PI / 180
+    // 立绘中心位于 (400, 300)，脸部位于 (400, 180)；窄聚光灯（3°/5°）位于相机前上方，只照亮脸部，中心完全落在光锥外
+    const lampPos = { x: 400, y: 180, depth: 0.85 }
+    const narrowSpot: Light = {
+      ...newSpotLight(lampPos, [0, 0, -1], 2.0, 2.5),
+      color: [1, 1, 1],
+      innerAngle: 3 * deg,
+      outerAngle: 5 * deg,
+    }
+    // 验证中心采样确实落在光锥外（为 0），而脸部有效光照为正
+    const packed = packFusionLight(narrowSpot, base.size, base.fovDeg, base.depthScale, 1.5)
+    const atCenter = effectiveFusionLight(packed, [0, 0, -1 / (0.5 + 0.25)])
+    expect(atCenter.color[0]).toBe(0)
+
+    const p = fusionParams({ ...base, lighting: { lights: [narrowSpot], ambient: 0, analyzedFor: null } })
+    expect(p.relight).toBeCloseTo(DEFAULT_FUSION.relight.strength, 6)
+    expect(p.rim).toBeGreaterThan(0)
+    expect(p.specular).toBeGreaterThan(0)
+    expect(p.inverseReference[0]).toBeGreaterThan(0)
+    expect(p.inverseReference[0]).toBeLessThan(20)
+
+    // 光锥扫过中心附近时参考亮度保持平滑，不关闭重光照
+    const centeredSpot: Light = { ...narrowSpot, position: { x: 400, y: 300, depth: 0.85 } }
+    const pCenter = fusionParams({ ...base, lighting: { lights: [centeredSpot], ambient: 0, analyzedFor: null } })
+    expect(pCenter.relight).toBeCloseTo(DEFAULT_FUSION.relight.strength, 6)
+    expect(Math.abs(p.inverseReference[0] - pCenter.inverseReference[0]) / pCenter.inverseReference[0]).toBeLessThan(0.25)
+
+    // 即便聚光灯完全背离立绘，开启重光照后仍保持启用（压暗而非突然关闭重光照）
+    const awaySpot: Light = { ...narrowSpot, direction: [0, 0, 1] }
+    const pAway = fusionParams({ ...base, lighting: { lights: [awaySpot], ambient: 0, analyzedFor: null } })
+    expect(pAway.relight).toBeCloseTo(DEFAULT_FUSION.relight.strength, 6)
+    expect(Number.isFinite(pAway.inverseReference[0])).toBe(true)
   })
 })
 

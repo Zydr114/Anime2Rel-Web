@@ -146,6 +146,8 @@ export function characterNormals(input: NormalMapInput): Uint8Array {
 
 /** 轮廓光边缘带的最大宽度，相对立绘长边 */
 export const RIM_WIDTH = 0.02
+/** 距离通道（a）保留的宽度倍率上限，供独立轮廓光宽度 > 1 时扩展边缘带 */
+export const RIM_DIST_RANGE = 3
 /** 边缘带宽度相对局部半宽的比例：发丝、手臂这类细的部位，边缘带相应变窄，不会整条被照亮 */
 export const RIM_THICKNESS_RATIO = 0.2
 /** 外描边粗细的上限，相对立绘长边 */
@@ -175,7 +177,7 @@ export function localHalfWidth(dist: Float32Array, w: number, h: number, minRadi
 
 /**
  * 轮廓光的边缘带（RGBA8）：r = 到剪影边缘的距离 / 边缘带宽度，g = (1 − 线稿)·alpha，b = alpha，
- * a = 到剪影边缘的距离 / (RIM_WIDTH·长边)。
+ * a = 到剪影边缘的距离 / (RIM_WIDTH·RIM_DIST_RANGE·长边)。
  * 距离从外描边的内侧算起，边缘带宽度取 min(RIM_WIDTH·长边, RIM_THICKNESS_RATIO·局部半宽)。
  * 着色器按 mipmap 采样，g / b 是采样范围内不透明部分中非线稿的比例：立绘缩得很小时，描边也不会被轮廓光照亮。
  */
@@ -208,7 +210,7 @@ export function rimMap(px: CharacterPixels): Uint8Array {
     out[i * 4] = Math.round(t * 255)
     out[i * 4 + 1] = Math.round((1 - line[i]) * alpha[i] * 255)
     out[i * 4 + 2] = Math.round(alpha[i] * 255)
-    out[i * 4 + 3] = Math.round(Math.min(1, dist[i] / maxWidth) * 255)
+    out[i * 4 + 3] = Math.round(Math.min(1, dist[i] / (maxWidth * RIM_DIST_RANGE)) * 255)
   }
   return out
 }

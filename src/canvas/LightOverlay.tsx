@@ -5,92 +5,22 @@
  * - 方向光与独立轮廓光：画幅内显示手柄，画幅外在边缘显示来光方向箭头指示器。
  */
 import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
-import { inverseDepth, normalize, pixelToRay, rayToPixel, sceneDepth, unproject, type DepthScale } from '@/algo/camera'
+import { inverseDepth, normalize, pixelToRay, sceneDepth, unproject } from '@/algo/camera'
 import { linearToHex } from '@/algo/color'
-import { clamp, docToScreen, screenToDoc, type Point, type Size, type ViewTransform } from '@/algo/geometry'
+import { clamp, docToScreen, screenToDoc, type Point, type ViewTransform } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
-import { hasLightPosition, MAX_LIGHT_DEPTH, MAX_LIGHTS, newLightAt, pointLightRadius, type Light } from '@/lighting/model'
-import { getLightSpec } from '@/lighting/registry'
+import { hasLightPosition, MAX_LIGHT_DEPTH, MAX_LIGHTS, newLightAt, type Light } from '@/lighting/model'
 import { pickColor, sampleDepth } from '@/lighting/sampling'
 import { depthScaleFor } from '@/spatial/depthScale'
 import { getDepthResult } from '@/state/depth'
 import { useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
+import { resolveLightPlacement } from './lightPlacement'
 
 const HANDLE = 10
 const TARGET_HANDLE = 7
-const INSIDE_MARGIN = 0.12
-const EDGE_INSET = 24
 const ALT_DEPTH_SPEED = 0.005
-
-type LightPlacement =
-  | { kind: 'position'; at: Point; target?: { at: Point; depth: number } }
-  | { kind: 'direction'; at: Point }
-  | { kind: 'edge'; at: Point; angle: number }
-  | null
-
-function projectCamPoint(pt: Vec3, doc: Size, fovDeg: number): Point | null {
-  if (pt[2] >= -1e-4) return null
-  return rayToPixel([-pt[0], -pt[1], -pt[2]], doc, fovDeg)
-}
-
-function resolvePlacement(
-  light: Light,
-  doc: Size,
-  fovDeg: number,
-  scale: DepthScale,
-  toScreen: (p: Point) => Point,
-): LightPlacement {
-  if (hasLightPosition(light)) {
-    const at = toScreen(light.position)
-    const spec = getLightSpec(light.type)
-    if (spec.capabilities.hasTarget && (light.type === 'spot' || light.type === 'area')) {
-      const origin = unproject(light.position, light.position.depth, doc, fovDeg, scale)
-      const aimDist = Math.min(Math.max(pointLightRadius(light, Math.hypot(...origin)) * 0.45, 0.35), 2.5)
-      const targetCam: Vec3 = [
-        origin[0] + light.direction[0] * aimDist,
-        origin[1] + light.direction[1] * aimDist,
-        origin[2] + light.direction[2] * aimDist,
-      ]
-      const targetDoc = projectCamPoint(targetCam, doc, fovDeg)
-      if (targetDoc) {
-        const targetZ = Math.max(-targetCam[2], 0.05)
-        const targetDepth = clamp(inverseDepth(targetZ, scale), 0, MAX_LIGHT_DEPTH)
-        return { kind: 'position', at, target: { at: toScreen(targetDoc), depth: targetDepth } }
-      }
-      // 兜底：若目标点位于相机后方，沿方向投影到屏幕短向量
-      const dx = light.direction[0]
-      const dy = -light.direction[1]
-      const len = Math.hypot(dx, dy) || 1
-      return {
-        kind: 'position',
-        at,
-        target: { at: { x: at.x + (dx / len) * 56, y: at.y + (dy / len) * 56 }, depth: light.position.depth },
-      }
-    }
-    return { kind: 'position', at }
-  }
-
-  const p = rayToPixel(light.direction, doc, fovDeg)
-  const mx = doc.width * INSIDE_MARGIN
-  const my = doc.height * INSIDE_MARGIN
-  if (p && p.x >= -mx && p.x <= doc.width + mx && p.y >= -my && p.y <= doc.height + my) {
-    return { kind: 'direction', at: toScreen(p) }
-  }
-  const dx = light.direction[0]
-  const dy = -light.direction[1]
-  const len = Math.hypot(dx, dy)
-  if (len < 1e-3) return null
-  const tl = toScreen({ x: 0, y: 0 })
-  const br = toScreen({ x: doc.width, y: doc.height })
-  const cx = (tl.x + br.x) / 2
-  const cy = (tl.y + br.y) / 2
-  const hw = Math.max(1, (br.x - tl.x) / 2 - EDGE_INSET)
-  const hh = Math.max(1, (br.y - tl.y) / 2 - EDGE_INSET)
-  const k = Math.min(hw / Math.abs(dx / len || 1e-9), hh / Math.abs(dy / len || 1e-9))
-  return { kind: 'edge', at: { x: cx + (dx / len) * k, y: cy + (dy / len) * k }, angle: Math.atan2(dy, dx) }
-}
 
 interface ActiveDrag {
   pointerId: number
@@ -275,7 +205,7 @@ export function LightOverlay({ view }: LightOverlayProps) {
         />
       )}
       {doc.lighting.lights.map((light) => {
-        const place = resolvePlacement(light, bg, doc.scene.fovDeg, scale, toScreen)
+        const place = resolveLightPlacement(light, bg, doc.scene.fovDeg, scale, toScreen)
         if (!place) return null
         const active = light.id === selectedId
         const color = linearToHex(light.color)

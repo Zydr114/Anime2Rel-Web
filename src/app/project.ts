@@ -64,11 +64,39 @@ async function snapshot(doc: DocState, pane: WorkbenchPane) {
   return { manifest, files, activeLut, lutBlob }
 }
 
+export interface RestoreManifestResult {
+  entered: boolean
+  warnings: string[]
+}
+
+/** 汇总工程恢复结果与未知光源告警，确保调用方只发送一次最终提示而不覆盖警告。 */
+export function formatRestoreNotification(
+  baseSuccess: string,
+  result: RestoreManifestResult,
+): { message: string; level: 'info' | 'warn' } {
+  const { entered, warnings } = result
+  if (warnings.length === 0) {
+    return entered
+      ? { message: baseSuccess, level: 'info' }
+      : { message: '工程已加载背景，请再导入二次元立绘后进入工作台', level: 'warn' }
+  }
+  const types: string[] = []
+  for (const w of warnings) {
+    const m = /「([^」]+)」/.exec(w)
+    if (m?.[1] && !types.includes(m[1])) types.push(m[1])
+  }
+  const detail = types.length > 0 ? `（${types.join('、')}）` : ''
+  const summary = `已忽略 ${warnings.length} 盏未知光源${detail}`
+  return entered
+    ? { message: `${baseSuccess}，但${summary}`, level: 'warn' }
+    : { message: `工程已加载背景（${summary}），请再导入二次元立绘后进入工作台`, level: 'warn' }
+}
+
 async function restoreFromManifest(
   manifestText: string,
   readFile: (asset: ProjectAsset) => Promise<Blob | undefined>,
   readLutData: (id: string) => Promise<Blob | undefined>,
-): Promise<boolean> {
+): Promise<RestoreManifestResult> {
   const manifest = readManifest(manifestText)
   const slots = manifestSlots(manifest)
   if (!slots.background) throw new ProjectError('工程中缺少背景照片')
@@ -108,9 +136,6 @@ async function restoreFromManifest(
 
   const warnings: string[] = []
   const doc = conformProject(manifest, { background, character }, warnings)
-  if (warnings.length > 0) {
-    useUI.getState().notify(warnings[0], 'warn')
-  }
   const bgEntry = getAsset(background.id)
   if (bgEntry) {
     useUI.getState().setDynamicSeed(extractSeedFromBitmap(bgEntry.bitmap))
@@ -119,10 +144,9 @@ async function restoreFromManifest(
   useApp.getState().loadDoc(doc, !!(background && character))
   if (background && character) {
     scheduleAutosave(0)
-    return true
+    return { entered: true, warnings }
   }
-  useUI.getState().notify('工程已加载背景，请再导入二次元立绘后进入工作台', 'warn')
-  return false
+  return { entered: false, warnings }
 }
 
 export const isProjectFile = (file: File) => file.name.toLowerCase().endsWith(PROJECT_EXTENSION)
@@ -157,13 +181,14 @@ export async function openProjectFile(file: Blob): Promise<boolean> {
     const manifestEntry = zip.get(MANIFEST_NAME)
     if (!manifestEntry) throw new ProjectError('工程文件中缺少 project.json')
     const text = await (await manifestEntry()).text()
-    const entered = await restoreFromManifest(
+    const result = await restoreFromManifest(
       text,
       async (asset) => zip.get(assetPath(asset))?.(),
       async (id) => zip.get(lutPath(id))?.(),
     )
-    if (entered) notify('工程已打开并恢复全部参数')
-    return entered
+    const notice = formatRestoreNotification('工程已打开并恢复全部参数', result)
+    notify(notice.message, notice.level)
+    return result.entered
   } catch (e) {
     notify(`打开工程失败：${errText(e)}`, 'error')
     return false
@@ -214,13 +239,14 @@ export async function restoreAutosave(): Promise<boolean> {
   try {
     const record = await readAutosave()
     if (!record) throw new ProjectError('没有自动保存的工程')
-    const entered = await restoreFromManifest(
+    const result = await restoreFromManifest(
       record.manifest,
       (asset) => readAsset(asset.key),
       (id) => readLutBlob(id),
     )
-    if (entered) notify('已恢复上次自动保存的工程')
-    return entered
+    const notice = formatRestoreNotification('已恢复上次自动保存的工程', result)
+    notify(notice.message, notice.level)
+    return result.entered
   } catch (e) {
     notify(`恢复自动保存失败：${errText(e)}`, 'error')
     return false
