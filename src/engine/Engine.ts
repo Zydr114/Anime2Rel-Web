@@ -16,7 +16,8 @@ import {
   REFLECTION_RIPPLE,
   TILE,
 } from './dof'
-import { applyBackgroundRelightParams, createBackgroundRelightNode } from './bgRelight'
+import { applyBackgroundRelightParams, backgroundRelightKey, createBackgroundRelightNode } from './bgRelight'
+import { createEnvironmentShadow } from './environmentShadow'
 import { applyFinishParams, createFinishPass, createFinishUniforms, disposeFinish, setFinishLut } from './finish'
 import { applyFusionParams, applyGroundingParams } from './fusion'
 import { applyMaskParams, createMaskPass, createMaskUniforms } from './masks'
@@ -79,6 +80,7 @@ import type { RegionMask } from '@/focus/regions'
 import { decodeOriginal } from '@/io/decode'
 import type { BallPreview } from '@/lighting/preview'
 import { DEFAULT_DEPTH_COLORMAP, fillColormapData, type DepthColormapId } from '@/spatial/depthColormap'
+import { depthScaleFor } from '@/spatial/depthScale'
 import { getAsset, type AssetRef } from '@/state/assets'
 import type { DebugView } from '@/state/depth'
 import type { DocState } from '@/state/store'
@@ -371,7 +373,8 @@ export class Engine {
   /** 没有边缘带数据时不加轮廓光的边缘带：r = 1 在带外，g = b 表示没有线稿 */
   private readonly rimPlaceholder = dataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.UnsignedByteType)
   private charNormal: { map: NormalMap; texture: THREE.DataTexture; rim: THREE.DataTexture } | null = null
-  private fusionReady = false
+  private fusionParams: FusionParams | null = null
+  private interacting = false
   /** 去除残留底色：参数是否开启、Worker 的估计结果、立绘预处理当前是否用上了它 */
   private decontaminate = false
   private matte: { map: MatteMap; foreground: THREE.DataTexture; background: THREE.DataTexture } | null = null
@@ -387,6 +390,7 @@ export class Engine {
   private brushMasks: { masks: BrushMasks; textures: [THREE.DataTexture, THREE.DataTexture] } | null = null
   private postParams: PostParams | null = null
   private bgRelightParams: BackgroundRelightParams | null = null
+  private bgRelightKey = ''
   private readonly depth: Record<DepthLayer, { result: DepthResult; textures: DepthTextures } | null> = { background: null, character: null }
   /** 立绘深度修正的增量（RGBA16F，r 为增量）；没有修正时为 null */
   private depthEdit: THREE.DataTexture | null = null
@@ -422,6 +426,7 @@ export class Engine {
   private shadowMapKey = ''
   /** 立绘纹理或深度变化时加 1，阴影贴图需要重新生成 */
   private shadowMapVersion = 0
+  private readonly environmentShadow
   private readonly atmosphere = createAtmosphereUniforms(this.placement.uniforms.docSize)
   private readonly adjust = Object.fromEntries(GRADE_LEVELS.map((level) => [level, createAdjustUniforms()])) as Record<GradeLevel, AdjustUniforms>
   private readonly local = createLocalUniforms()
@@ -442,7 +447,6 @@ export class Engine {
     | 'prep'
     | 'tiles'
     | 'backgroundDof'
-    | 'character'
     | 'characterAdjust'
     | 'characterDepth'
     | 'characterDof'
@@ -484,6 +488,8 @@ export class Engine {
   private disposed = false
   /** 导出期间不渲染预览：导出逐块修改统一量和图层绑定 */
   private exporting = false
+  private deferredSync: (() => void) | null = null
+  private syncing = false
 
   private constructor(renderer: THREE.WebGPURenderer, capabilities: GpuCapabilities, options: EngineOptions) {
     this.renderer = renderer
@@ -537,12 +543,13 @@ export class Engine {
       normal: this.depthNodes.background.normal,
       hasBgDepth: this.depthNodes.uniforms.hasBgDepth,
     })
+    this.environmentShadow = createEnvironmentShadow(placement, this.depthNodes, this.shadowCharacter, dof)
     // 立绘 Light Wrap 从重光照与背景层调整后的 layers.background 采样，避免背景换光/变暗后立绘边缘漏出原图亮边
     this.character = createCharacterPass(placement, characterNode, nodes.background, this.normalPlaceholder, this.rimPlaceholder, {
       uniforms: this.shadowMap,
       map: this.shadowMapNode,
       relief: this.depthNodes.character.depth,
-    })
+    }, this.environmentShadow.receive)
     this.debugView = createDisplayPass({ placement, depth: this.depthNodes, background: this.backgroundNode, colormap: this.colormap, layers: nodes, dof })
     this.present = createPresentPass(this.docRT.texture)
     this.encode = createEncodePass(this.placeholder, this.tile)
@@ -570,7 +577,6 @@ export class Engine {
       ),
       tiles: quad(createTilePass(dof, nodes.prep)),
       backgroundDof: quad(createBackgroundDofPass(dof, nodes.prep, nodes.tiles)),
-      character: quad(this.character.material),
       characterAdjust: quad(
         createCharacterAdjustPass(this.adjust.character, lt('character'), nodes.character, (color, alpha) =>
           applyFog(atmosphere, { color, alpha, p: placement.p, depth: characterFogDepth }),
@@ -641,6 +647,33 @@ export class Engine {
 
   get maxTextureSize(): number {
     return this.textureLimit
+  }
+
+  /** 导出分块之间会让出主线程。冻结整组场景参数和纹理，结束后只同步一次最新状态。 */
+  syncWhenAvailable(sync: () => void): void {
+    if (this.disposed) return
+    if (this.exporting) {
+      this.deferredSync = sync
+      return
+    }
+    if (this.syncing) return sync()
+    // 一次编辑可能同时更新十余个参数组，等最后一组就绪再统一上传。
+    this.syncing = true
+    try {
+      sync()
+    } finally {
+      this.syncing = false
+      this.syncDisplay()
+    }
+  }
+
+  setInteracting(active: boolean): void {
+    if (this.interacting === active) return
+    this.interacting = active
+    if (this.doc?.automation?.receiveShadow) {
+      this.docDirty = true
+      this.schedule()
+    }
   }
 
   setDocument(doc: DocState): void {
@@ -807,7 +840,7 @@ export class Engine {
 
   /** 设置融合参数；null 表示数据未就绪，立绘按原样显示。 */
   setFusion(params: FusionParams | null): void {
-    this.fusionReady = !!params
+    this.fusionParams = params
     if (params) applyFusionParams(this.character.fusion, params)
     this.decontaminate = params?.decontaminate ?? false
     this.syncDisplay()
@@ -815,17 +848,19 @@ export class Engine {
 
   /** 设置背景实时同步重光照参数；启用或切换状态时标记背景需要重绘。 */
   setBackgroundRelight(params: BackgroundRelightParams | null): void {
-    const wasEnabled = !!this.bgRelightParams?.enabled
-    const isEnabled = !!params?.enabled
+    const key = backgroundRelightKey(params)
+    if (this.bgRelightKey === key) return
+    this.bgRelightKey = key
     this.bgRelightParams = params
-    if (wasEnabled || isEnabled) this.backgroundDirty = true
+    this.backgroundDirty = true
     this.syncDisplay()
   }
 
   /** 设置景深与遮挡参数；null 表示关闭。 */
   setFocus(params: FocusParams | null): void {
+    // 景深保持关闭时，弥散圆恒为 0。仍需更新立绘深度和遮挡，但无需因对焦距离变化重算背景。
+    if (params && applyFocusParams(this.dof, params) && (params.dof || this.focus?.dof)) this.backgroundDirty = true
     this.focus = params
-    if (params && applyFocusParams(this.dof, params)) this.backgroundDirty = true
     this.syncDisplay()
   }
 
@@ -947,9 +982,10 @@ export class Engine {
   }
 
   private syncDisplay(display = this.display): void {
+    if (this.syncing) return
     this.placement.uniforms.hasChar.value = !display.hideCharacter && this.doc?.character && this.charSource ? 1 : 0
     const fusion = this.character.fusion
-    fusion.enabled.value = this.fusionReady && display.compare !== 'raw' ? 1 : 0
+    fusion.enabled.value = this.fusionParams && display.compare !== 'raw' ? 1 : 0
     // 对比直接贴上去的效果时，立绘保留原来的边缘
     const matte = !!this.matte && this.decontaminate && fusion.enabled.value === 1
     if (matte !== this.matteApplied) {
@@ -1232,6 +1268,8 @@ export class Engine {
       if (!tiled) pass(this.quads.toneCoef, targets[COEF[level]])
     }
     if (effects.shadowMap) this.renderShadowMap(mode, (frame?.outWidth ?? out.width) / this.docSize.width)
+    // 分块共用代理渲染时生成的静止质量遮罩，和各块的裁剪范围、输出比例无关。
+    if (!tiled) this.renderEnvironmentShadow(mode)
     if (background) {
       tone('background')
       pass(this.quads.backgroundAdjust, targets.background)
@@ -1239,7 +1277,7 @@ export class Engine {
       pass(this.quads.tiles, targets.tiles)
       if (effects.dof) pass(this.quads.backgroundDof, targets.backgroundDof)
     }
-    pass(this.quads.character, targets.character)
+    this.character.render(r, targets.character)
     tone('character')
     pass(this.quads.characterAdjust, targets.characterAdjusted)
     if (effects.reflection) this.renderMirror(targets, effects)
@@ -1259,6 +1297,32 @@ export class Engine {
     if (mode !== 'preview') return pass(this.quads.finish, out)
     pass(this.quads.finish, targets.graded)
     pass(this.quads.display, out)
+  }
+
+  private renderEnvironmentShadow(mode: RenderMode): void {
+    const doc = this.doc
+    const depth = this.depth.background?.result
+    const fusion = this.fusionParams
+    const visible = this.placement.uniforms.hasChar.value && this.character.fusion.enabled.value && !this.character.fusion.showNormals.value
+    const lit = fusion && (fusion.relight > 0 || fusion.rim > 0 || fusion.specular > 0)
+    if (!visible || !doc?.automation?.receiveShadow || !doc.background || !depth?.metricScale || !this.focus || !lit) {
+      this.environmentShadow.render(this.renderer, null)
+      return
+    }
+    const image = this.warpBox ? this.warpTargets.character : this.charRT
+    this.environmentShadow.render(this.renderer, {
+      transform: doc.charTransform,
+      document: doc.background,
+      plane: fusion.plane,
+      lights: fusion.lights,
+      scale: depthScaleFor(depth, doc.scene.scaleFactor),
+      heightPx: this.focus.occlusion.height,
+      texture: { width: image.width, height: image.height },
+      maxEdge: Math.min(this.textureLimit, Math.max(depth.guideSize.width, depth.guideSize.height)),
+      dragging: mode === 'preview' && this.interacting,
+      webgl: this.capabilities.backend === 'webgl2',
+      version: this.shadowMapVersion,
+    })
   }
 
   /**
@@ -1310,8 +1374,7 @@ export class Engine {
     const [a, b, c, d, e, f, g, h, i] = this.focus!.occlusion.water.mirror
     mirror.set(a, b, c, d, e, f, g, h, i)
     try {
-      r.setRenderTarget(targets.mirror)
-      this.quads.character.render(r)
+      this.character.render(r, targets.mirror, true)
       character.value = targets.mirror.texture
       if (effects.local.character) {
         r.setRenderTarget(targets.tone)
@@ -1359,6 +1422,8 @@ export class Engine {
    * 先在预览分辨率上整幅渲染一次，得到局部调整的系数和 Bloom、光束，再逐块渲染，背景从原图中裁剪。
    */
   async renderExport(options: ExportOptions): Promise<Size> {
+    if (this.exporting) throw new Error('正在导出图像')
+    options.signal?.throwIfAborted()
     const size = this.exportSize()
     const bg = this.doc?.background
     if (!size || !bg || !this.docSize) throw new Error('没有可导出的文档')
@@ -1375,10 +1440,10 @@ export class Engine {
       globalCoef: !effects.local.global,
     }
     const downscaled = size.width !== this.docSize.width || size.height !== this.docSize.height
-    if (this.warpDirty) this.applyWarp()
     this.exporting = true
-    this.syncDisplay(FINAL_DISPLAY)
     try {
+      this.syncDisplay(FINAL_DISPLAY)
+      if (this.warpDirty) this.applyWarp()
       if (!this.exportTile && !downscaled && size.width * size.height <= WHOLE_PIXELS) await this.exportWhole(size, effects, skip, options)
       else await this.exportTiles(size, effects, skip, downscaled ? bg : null, options)
       return size
@@ -1391,9 +1456,12 @@ export class Engine {
       t.bgTexel.value = 1
       this.backgroundNode.value = this.bgTexture ?? this.placeholder
       this.encode.source.value = this.placeholder
-      // 代理渲染覆盖了预览的中间图层
+      // 同尺寸整幅导出或代理渲染会覆盖预览的中间图层。
       this.backgroundDirty = true
       this.syncDisplay()
+      const sync = this.deferredSync
+      this.deferredSync = null
+      if (sync) this.syncWhenAvailable(sync)
     }
   }
 
@@ -1466,9 +1534,12 @@ export class Engine {
   }
 
   private async exportWhole({ width, height }: Size, effects: Effects, skip: SkipLayers, options: ExportOptions): Promise<void> {
-    const targets = layerTargets(effects.bloom || effects.diffusion || effects.softFocus || effects.rays || effects.soften)
-    sizeLayers(targets, width, height, skip)
-    const linear = linearTarget(width, height)
+    // 导出期间预览暂停，尺寸相同就原地复用中间图层。和预览一样把终处理写到 graded，
+    // 保留 docRT 的当前画面供视口显示，避免导出时出现第二套整幅纹理的显存峰值。
+    const reuse = this.docRT.width === width && this.docRT.height === height
+    const targets = reuse ? this.layers : layerTargets(effects.bloom || effects.diffusion || effects.softFocus || effects.rays || effects.soften)
+    if (!reuse) sizeLayers(targets, width, height, skip)
+    const linear = reuse ? targets.graded : linearTarget(width, height)
     const out = byteTarget(width, height)
     try {
       this.bindLayers(targets)
@@ -1477,8 +1548,10 @@ export class Engine {
       options.onProgress?.(1, 1)
       await options.onBand({ y: 0, height, pixels })
     } finally {
-      for (const rt of Object.values(targets)) rt.dispose()
-      linear.dispose()
+      if (!reuse) {
+        for (const rt of Object.values(targets)) rt.dispose()
+        linear.dispose()
+      }
       out.dispose()
     }
   }
@@ -1579,11 +1652,13 @@ export class Engine {
 
   dispose(): void {
     this.disposed = true
+    this.deferredSync = null
     if (this.frame) cancelAnimationFrame(this.frame)
     this.bgTexture?.dispose()
     this.charSource?.dispose()
     this.charRT.dispose()
     this.shadowMapRT.dispose()
+    this.environmentShadow.dispose()
     this.scene3d?.dispose()
     for (const rt of Object.values(this.warpTargets)) rt.dispose()
     this.warpPass.dispose()
@@ -1607,6 +1682,7 @@ export class Engine {
     for (const layer of Object.values(this.depth)) if (layer) for (const t of Object.values(layer.textures)) t.dispose()
     this.depthEdit?.dispose()
     this.editPlaceholder.dispose()
+    this.character.dispose()
     for (const q of [...Object.values(this.quads), ...Object.values(this.toneQuads)]) (q.material as THREE.Material).dispose()
     this.renderer.dispose()
   }

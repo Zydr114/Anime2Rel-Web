@@ -1,6 +1,6 @@
 /**
  * Anime2Rel v2 工程清单（project.json）序列化、格式校验与安全清洗。
- * - 严格使用 formatVersion = 2，不兼容旧版 v1 工程并给出清晰中文提示；
+ * - 保存为 v4，可读取 v2 和 v3 工程并保留其原始外观；
  * - 完整持久化场景标定、立绘变换/变形、光源（含物理半径）、融合（含背景重光照模式）、景深/遮挡、大气、三级调色、创意色轮/LUT/混色层与后期参数。
  */
 import type { RegisteredLut } from '@/grade/luts'
@@ -46,8 +46,8 @@ import { createInitialDoc, type DocState } from './store'
 import type { WorkbenchPane } from './ui'
 
 export const MANIFEST_NAME = 'project.json'
-export const PROJECT_FORMAT_VERSION = 3
-export const SUPPORTED_PROJECT_VERSIONS = [2, 3] as const
+export const PROJECT_FORMAT_VERSION = 4
+export const SUPPORTED_PROJECT_VERSIONS = [2, 3, 4] as const
 
 export class ProjectError extends Error {}
 
@@ -65,8 +65,7 @@ export interface ProjectLutMeta {
   domainMax: [number, number, number]
 }
 
-export interface ProjectManifestV2 {
-  formatVersion: 2
+interface ManifestBase {
   app: 'Anime2Rel'
   savedAt: string
   pane: WorkbenchPane
@@ -76,24 +75,14 @@ export interface ProjectManifestV2 {
     character: string | null
   }
   luts: ProjectLutMeta[]
-  doc: Omit<DocState, 'formatVersion' | 'background' | 'character'>
 }
 
-export interface ProjectManifestV3 {
-  formatVersion: 3
-  app: 'Anime2Rel'
-  savedAt: string
-  pane: WorkbenchPane
-  assets: ProjectAsset[]
-  slots: {
-    background: string | null
-    character: string | null
-  }
-  luts: ProjectLutMeta[]
-  doc: Omit<DocState, 'formatVersion' | 'background' | 'character'>
-}
-
-export type ProjectManifest = ProjectManifestV2 | ProjectManifestV3
+type SavedDocument = Omit<DocState, 'formatVersion' | 'background' | 'character'>
+type LegacyManifest = ManifestBase & { doc: Omit<SavedDocument, 'automation'> }
+export type ProjectManifestV2 = LegacyManifest & { formatVersion: 2 }
+export type ProjectManifestV3 = LegacyManifest & { formatVersion: 3 }
+export type ProjectManifestV4 = ManifestBase & { formatVersion: 4; doc: SavedDocument }
+export type ProjectManifest = ProjectManifestV2 | ProjectManifestV3 | ProjectManifestV4
 
 const VALID_PANES: readonly WorkbenchPane[] = ['scene', 'place', 'fusion', 'post', 'settings']
 
@@ -113,7 +102,7 @@ export function projectManifest(
   pane: WorkbenchPane,
   assets: { background: ProjectAsset | null; character: ProjectAsset | null },
   lut?: RegisteredLut | null,
-): ProjectManifestV3 {
+): ProjectManifestV4 {
   const list: ProjectAsset[] = []
   const seen = new Set<string>()
   for (const a of [assets.background, assets.character]) {
@@ -162,11 +151,11 @@ export function readManifest(text: string): ProjectManifest {
     throw new ProjectError('工程清单损坏，无法解析 JSON')
   }
   if (!isObj(raw)) throw new ProjectError('工程清单格式无效')
-  if (raw.formatVersion !== 2 && raw.formatVersion !== 3) {
+  if (!SUPPORTED_PROJECT_VERSIONS.some((v) => v === raw.formatVersion)) {
     if (raw.version === 1 || raw.formatVersion === 1) {
-      throw new ProjectError('此工程文件为旧版（v1）格式，与物理米制新版（v2/v3）不兼容，请重新导入素材创建工程')
+      throw new ProjectError('此工程文件为旧版（v1）格式，与物理米制新版（v2/v3/v4）不兼容，请重新导入素材创建工程')
     }
-    throw new ProjectError(`不支持的工程格式版本（支持 v2 / v3）`)
+    throw new ProjectError(`不支持的工程格式版本（支持 v2 / v3 / v4）`)
   }
   if (!isObj(raw.slots) || !Array.isArray(raw.assets) || !isObj(raw.doc)) {
     throw new ProjectError('工程清单缺少必要字段')
@@ -513,6 +502,7 @@ export function conformProject(
   const d = createInitialDoc()
   const raw: Record<string, unknown> = isObj(manifest.doc) ? manifest.doc : {}
 
+  const auto = manifest.formatVersion === 4 && isObj(raw.automation) ? raw.automation : {}
   const sc = isObj(raw.scene) ? raw.scene : {}
   const tr = isObj(raw.charTransform) ? raw.charTransform : {}
   const li = isObj(raw.lighting) ? raw.lighting : {}
@@ -541,6 +531,12 @@ export function conformProject(
 
   return {
     formatVersion: PROJECT_FORMAT_VERSION,
+    automation: {
+      placement: bool(auto.placement, false),
+      heightMeters: typeof auto.heightMeters === 'number' && Number.isFinite(auto.heightMeters) ? clamp(auto.heightMeters, 0.2, 5) : null,
+      localLight: bool(auto.localLight, false),
+      receiveShadow: bool(auto.receiveShadow, false),
+    },
     background: refs.background,
     character: refs.character,
     scene: {

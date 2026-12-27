@@ -5,7 +5,7 @@
 import * as Comlink from 'comlink'
 import { fitWithin } from '@/algo/geometry'
 import type { DepthResult } from '@/depth/protocol'
-import { lightsFromCandidates } from '@/lighting/model'
+import { lightsFromCandidates, MAX_LIGHTS } from '@/lighting/model'
 import { getAsset } from '@/state/assets'
 import { getDepthResult, useDepth } from '@/state/depth'
 import { useLighting } from '@/state/lighting'
@@ -15,7 +15,7 @@ import { ANALYSIS_MAX_EDGE } from './scene'
 
 let worker: Comlink.Remote<AnalysisWorkerApi> | null = null
 /** 每张背景最近一次分析所用的深度结果，以及该次分析的序号 */
-const inputs = new Map<string, { depth: DepthResult; run: number }>()
+const inputs = new WeakMap<DepthResult, { fovDeg: number; run: number }>()
 let runs = 0
 
 function remote(): Comlink.Remote<AnalysisWorkerApi> {
@@ -33,21 +33,30 @@ function applyCandidates(assetId: string, force: boolean): void {
   const status = useLighting.getState().analyses[assetId]
   if (status?.state !== 'done') return
   if (!force && doc.lighting.analyzedFor === assetId) return
-  const lights = lightsFromCandidates(status.result.candidates, doc.background)
+  // 背景重估及手动重新分析只替换分析灯。用户补光独立保留，灯槽不足时优先保留手动灯。
+  const manual = doc.lighting.lights.filter((light) => !light.origin)
+  const lights = lightsFromCandidates(status.result.candidates, doc.background).slice(0, MAX_LIGHTS - manual.length)
+  lights.push(...manual)
   replaceLights(lights, assetId, force)
   useLighting.getState().select(lights[0]?.id ?? null)
 }
 
 async function run(assetId: string, depth: DepthResult, apply: boolean): Promise<void> {
   const id = ++runs
-  inputs.set(assetId, { depth, run: id })
+  const { fovDeg } = useApp.getState().doc.scene
+  inputs.set(depth, { fovDeg, run: id })
+  const current = () => inputs.get(depth)?.run === id && getDepthResult(assetId) === depth
   const lighting = useLighting.getState()
   lighting.setAnalysis(assetId, { state: 'running' })
   try {
     const asset = getAsset(assetId)
-    if (!asset) return
+    if (!asset) throw new Error('背景素材不可用')
     const size = fitWithin(asset, ANALYSIS_MAX_EDGE)
     const bitmap = await createImageBitmap(asset.bitmap, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: 'high' })
+    if (!current()) {
+      bitmap.close()
+      return
+    }
     const result = await remote().analyze(
       Comlink.transfer(
         {
@@ -56,27 +65,27 @@ async function run(assetId: string, depth: DepthResult, apply: boolean): Promise
           sky: depth.sky,
           normal: depth.normalSource === 'model' ? depth.normal : null,
           depthSize: depth.guideSize,
-          fovDeg: useApp.getState().doc.scene.fovDeg,
+          fovDeg,
           normalShift: depth.metricScale ? 1e-4 : undefined,
         },
         [bitmap],
       ),
     )
-    if (inputs.get(assetId)?.run !== id) return
+    if (!current()) return
     useLighting.getState().setAnalysis(assetId, { state: 'done', result })
     applyCandidates(assetId, apply)
   } catch (e) {
-    if (inputs.get(assetId)?.run === id) useLighting.getState().setAnalysis(assetId, { state: 'error', message: e instanceof Error ? e.message : String(e) })
+    if (current()) useLighting.getState().setAnalysis(assetId, { state: 'error', message: e instanceof Error ? e.message : String(e) })
   }
 }
 
 /** 当前背景有新的深度结果时立即自动分析（不再受任何相机标定确认步骤锁阻塞）。 */
 function check(): void {
-  const { background: bg } = useApp.getState().doc
+  const { background: bg, scene } = useApp.getState().doc
   if (!bg) return
   const depth = getDepthResult(bg.id)
   if (!depth) return
-  if (inputs.get(bg.id)?.depth === depth) applyCandidates(bg.id, false)
+  if (inputs.get(depth)?.fovDeg === scene.fovDeg) applyCandidates(bg.id, false)
   else void run(bg.id, depth, false)
 }
 
@@ -95,7 +104,9 @@ export function startAutoAnalysis(): () => void {
   })
   const offApp = useApp.subscribe((s, prev) => {
     const { doc } = s
-    if (doc.background?.id !== prev.doc.background?.id || doc.lighting.analyzedFor !== prev.doc.lighting.analyzedFor) check()
+    // 校准手势结束后才刷新照片光照，避免滑动视场角时累积多组大数组。
+    const calibrated = !s.gestureBase && doc.scene.fovDeg !== (prev.gestureBase ?? prev.doc).scene.fovDeg
+    if (calibrated || doc.background?.id !== prev.doc.background?.id || doc.lighting.analyzedFor !== prev.doc.lighting.analyzedFor) check()
   })
   return () => {
     offDepth()

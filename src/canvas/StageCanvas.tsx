@@ -27,7 +27,7 @@ import { MAX_LIGHTS, newDirectionalLight, newPointLight } from '@/lighting/model
 import { computeBallPreview } from '@/lighting/preview'
 import { pickAlpha, pickColor, sampleDepth } from '@/lighting/sampling'
 import { planeHit } from '@/scene3d/drag'
-import { buildSceneLayout, characterPlacementFromWorldGround, lampFromWorld, type SceneLayout } from '@/scene3d/layout'
+import { buildSceneLayout, lampFromWorld, type SceneLayout } from '@/scene3d/layout'
 import { pickSurface, skyPixel, surfaceModel } from '@/scene3d/pick'
 import {
   cameraProjection,
@@ -52,6 +52,7 @@ import { beginDepthStroke, currentDepthEdit, endDepthStroke, extendDepthStroke, 
 import { useEngine } from '@/state/engine'
 import { characterInfo, useFusion } from '@/state/fusion'
 import { getAnalysis, useLighting } from '@/state/lighting'
+import { dragWorldGround, finishPlacement, placeAt, type SnapGesture } from '@/state/placement'
 import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
 import { Button } from '@/ui/Button'
@@ -59,6 +60,7 @@ import { CalibrationOverlay } from './CalibrationOverlay'
 import { DepthBrush } from './DepthBrush'
 import { LightOverlay } from './LightOverlay'
 import { MaskGizmo } from './MaskGizmo'
+import { PlacementOverlay } from './PlacementOverlay'
 import { RegionBrush } from './RegionBrush'
 import { View3DOverlay } from './View3DOverlay'
 import { WarpOverlay } from './WarpOverlay'
@@ -74,12 +76,13 @@ interface ProbeInfo {
 type DragState =
   | { kind: 'pan'; startX: number; startY: number; panX: number; panY: number }
   | { kind: 'char'; lastDoc: Point }
+  | ({ kind: 'snap'; start: Point; offset: Point; radius: number; moved: boolean } & SnapGesture)
   | { kind: 'scale'; center: Point; startDist: number; startScale: number }
   | { kind: 'rotate'; center: Point; startAngle: number; startRot: number }
   | { kind: 'ground' }
-  | { kind: 'orbit'; startX: number; startY: number; yaw: number; pitch: number }
+  | { kind: 'orbit'; clickGround?: Point; startX: number; startY: number; yaw: number; pitch: number }
   | { kind: 'orbitPan'; startX: number; startY: number; target: [number, number, number] }
-  | { kind: 'char3d'; planeY: number; heightMeters: number; offsetWorld: [number, number, number] }
+  | ({ kind: 'char3d'; planeY: number; heightMeters: number; offsetWorld: [number, number, number] } & SnapGesture)
   | { kind: 'paint3d'; last: Point }
 
 export function StageCanvas() {
@@ -384,6 +387,8 @@ export function StageCanvas() {
 
   const activePlaceTool = pane === 'place' ? placeTool : null
 
+  const snapping = activePlaceTool === 'transform' && doc.automation.placement
+
   const handleWheel = (e: React.WheelEvent) => {
     const r = containerRef.current?.getBoundingClientRect()
     if (!r) return
@@ -420,12 +425,15 @@ export function StageCanvas() {
 
     // 3D 视口：摆放页直接点中立绘本体沿地面拖动或 3D 浮雕深度绘制、融合页点击表面放灯/吸管取色、其余轨道/平移
     if (viewMode === 'view3d') {
+      let clickGround: Point | undefined
       if (scene3dState && e.button === 0 && !e.shiftKey && !spaceRef.current) {
         const ray = screenRay(scene3dState.projection, { x: sx, y: sy })
         const chDepth = getDepthResult(doc.character?.id)
         const edit = currentDepthEdit(doc)
         const model = surfaceModel(doc, scene3dState.layout.scale, scene3dState.layout.gridY, bgDepth, chDepth, characterInfo(doc), edit)
         const hit = model ? pickSurface(model, ray, 0.02 * scene3dState.layout.reference, 80 * scene3dState.layout.reference) : null
+
+        if (snapping && hit?.on === 'background' && hit.doc) clickGround = hit.doc
 
         // 摆放页：深度画笔工具在 3D 立绘浮雕表面直接涂抹，否则点击立绘本体沿接地水平面拖动
         if (pane === 'place' && hit?.on === 'character' && scene3dState.layout.character) {
@@ -514,7 +522,7 @@ export function StageCanvas() {
       if (e.button === 1 || e.button === 2 || e.shiftKey || spaceRef.current) {
         dragRef.current = { kind: 'orbitPan', startX: sx, startY: sy, target: [...orbitRef.current.target] }
       } else {
-        dragRef.current = { kind: 'orbit', startX: sx, startY: sy, yaw: orbitRef.current.yaw, pitch: orbitRef.current.pitch }
+        dragRef.current = { kind: 'orbit', clickGround, startX: sx, startY: sy, yaw: orbitRef.current.yaw, pitch: orbitRef.current.pitch }
       }
       return
     }
@@ -598,6 +606,22 @@ export function StageCanvas() {
       return
     }
 
+    // 点击按落脚点摆放，抓住立绘时保留鼠标到脚底的偏移，移动阈值区分点击和拖动。
+    if (snapping && charOverlay && e.button === 0 && doc.character) {
+      const uv = characterUV(doc, docPt)
+      const grabbed = uv.inside && pickAlpha(doc.character.id, uv.point) > 0.5
+      const foot = screenToDoc(viewRef.current, charOverlay.ground)
+      useApp.getState().beginGesture()
+      dragRef.current = {
+        kind: 'snap',
+        start: docPt,
+        offset: grabbed ? { x: foot.x - docPt.x, y: foot.y - docPt.y } : { x: 0, y: 0 },
+        radius: Math.min(24 / viewRef.current.zoom, doc.background.width * 0.05),
+        moved: false,
+      }
+      return
+    }
+
     // 立绘本体拖动
     if (
       charOverlay &&
@@ -675,16 +699,12 @@ export function StageCanvas() {
     if (drag.kind === 'char3d' && scene3dState) {
       const hit = planeHit(screenRay(scene3dState.projection, { x: sx, y: sy }), [0, drag.planeY, 0], [0, 1, 0])
       if (!hit) return
-      const app = useApp.getState()
       const targetGround: [number, number, number] = [
         hit[0] + drag.offsetWorld[0],
         drag.planeY,
         hit[2] + drag.offsetWorld[2],
       ]
-      const res = characterPlacementFromWorldGround(app.doc, targetGround, drag.heightMeters, characterInfo(app.doc)?.bbox)
-      if (!res) return
-      app.setCharTransform({ x: res.x, y: res.y, scale: res.scale }, false)
-      app.patchFusion({ depthMeters: res.depthMeters }, false)
+      dragWorldGround(targetGround, drag.heightMeters, drag)
       return
     }
 
@@ -694,6 +714,8 @@ export function StageCanvas() {
     }
 
     if (drag.kind === 'orbit' && orbitRef.current) {
+      if (drag.clickGround && Math.hypot(sx - drag.startX, sy - drag.startY) < 4) return
+      drag.clickGround = undefined
       updateOrbit({
         ...orbitRef.current,
         yaw: drag.yaw - (sx - drag.startX) * 0.008,
@@ -719,6 +741,13 @@ export function StageCanvas() {
     }
 
     const docPt = screenToDoc(viewRef.current, { x: sx, y: sy })
+
+    if (drag.kind === 'snap') {
+      if (!drag.moved && Math.hypot(docPt.x - drag.start.x, docPt.y - drag.start.y) * viewRef.current.zoom < 4) return
+      drag.moved = true
+      placeAt({ x: docPt.x + drag.offset.x, y: docPt.y + drag.offset.y }, drag.radius, drag)
+      return
+    }
 
     if (drag.kind === 'ground' && doc.character) {
       const uv = characterUV(doc, docPt).point
@@ -759,13 +788,19 @@ export function StageCanvas() {
     }
   }
 
-  const endDrag = () => {
-    if (!dragRef.current) return
-    const k = dragRef.current.kind
+  const endDrag = (click = false) => {
+    const drag = dragRef.current
+    if (!drag) return
+    const k = drag.kind
     dragRef.current = null
-    if (k === 'paint3d') {
+    if (drag.kind === 'snap' || drag.kind === 'char3d') {
+      if (click && drag.kind === 'snap' && !drag.moved) placeAt(drag.start, drag.radius, drag)
+      finishPlacement(drag)
+    } else if (click && drag.kind === 'orbit' && drag.clickGround && doc.background) {
+      placeAt(drag.clickGround, doc.background.width * 0.015)
+    } else if (k === 'paint3d') {
       endDepthStroke()
-    } else if (k === 'char' || k === 'scale' || k === 'rotate' || k === 'ground' || k === 'char3d') {
+    } else if (k === 'char' || k === 'scale' || k === 'rotate' || k === 'ground') {
       useApp.getState().endGesture()
     }
   }
@@ -806,7 +841,7 @@ export function StageCanvas() {
       className="stage-zone flex-1 relative overflow-hidden flex items-center justify-center"
       style={{
         cursor:
-          pickFocusMode || activePlaceTool === 'ground'
+          pickFocusMode || activePlaceTool === 'ground' || (snapping && viewMode === 'composite')
             ? 'crosshair'
             : viewMode === 'view3d'
               ? pane === 'fusion' && lightTool === 'add'
@@ -825,8 +860,8 @@ export function StageCanvas() {
       onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
+      onPointerUp={() => endDrag(true)}
+      onPointerCancel={() => endDrag()}
       onPointerLeave={() => {
         endDrag()
         setProbe(null)
@@ -906,6 +941,10 @@ export function StageCanvas() {
           <circle cx={cursor3d.x} cy={cursor3d.y} r={depthBrushSize / 2} fill="none" stroke="rgba(0,0,0,0.6)" strokeWidth={3} />
           <circle cx={cursor3d.x} cy={cursor3d.y} r={depthBrushSize / 2} fill="none" stroke="white" strokeWidth={1.5} />
         </svg>
+      )}
+
+      {snapping && viewMode === 'composite' && bgDepth && (
+        <PlacementOverlay doc={doc} depth={bgDepth} view={view} />
       )}
 
       {/* 立绘 2D 变换控件（变换选框 / 旋转缩放 / 接地点） */}

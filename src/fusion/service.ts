@@ -34,6 +34,34 @@ function report(e: unknown): void {
   console.error('[fusion]', e)
 }
 
+// 在用户开始导出时排空已发出的任务，包括任务结束时继续调度的统计与法线计算。
+const pending = new Set<Promise<void>>()
+
+function track(task: Promise<void>): void {
+  const handled = task.catch(report)
+  pending.add(handled)
+  void handled.then(() => pending.delete(handled))
+}
+
+export async function waitForFusion(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
+  if (normalsTimer !== undefined) track(runNormals())
+  if (!pending.size) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let abort: (() => void) | undefined
+  const stop = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('融合计算超时，请稍后重试')), 15000)
+    abort = () => reject(signal?.reason)
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    while (pending.size) await Promise.race([Promise.all(pending), stop])
+  } finally {
+    clearTimeout(timer)
+    if (abort) signal?.removeEventListener('abort', abort)
+  }
+}
+
 /** 已送入 Worker 的资源与深度结果；深度结果变化（就绪或重新估计）时重新送入 */
 interface Sent {
   id: string
@@ -53,9 +81,13 @@ async function syncBackground(): Promise<void> {
     return
   }
   const sent = (sentBackground = { id: asset.id, depth })
-  const bitmap = await createImageBitmap(asset.bitmap)
+  const bitmap = useFusion.getState().background?.id === asset.id ? null : await createImageBitmap(asset.bitmap)
+  if (sentBackground !== sent) {
+    bitmap?.close()
+    return
+  }
   const info = await remote().setBackground(
-    Comlink.transfer({ id: asset.id, bitmap, depth: depth?.depth ?? null, sky: depth?.sky ?? null, depthSize: depth?.guideSize ?? null }, [bitmap]),
+    Comlink.transfer({ id: asset.id, bitmap, depth: depth?.depth ?? null, sky: depth?.sky ?? null, depthSize: depth?.guideSize ?? null }, bitmap ? [bitmap] : []),
   )
   if (sentBackground !== sent) return
   useFusion.getState().setBackground({ id: asset.id, info })
@@ -82,12 +114,16 @@ async function syncCharacter(): Promise<void> {
   // 与立绘深度结果同一分辨率，深度法线可以逐像素混合
   const size = depth?.guideSize ?? guideSize(asset.bitmap.width, asset.bitmap.height)
   const bitmap = await createImageBitmap(asset.bitmap, { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: 'high', premultiplyAlpha: 'none' })
+  if (sentCharacter !== sent) {
+    bitmap.close()
+    return
+  }
   const info = await remote().setCharacter(Comlink.transfer({ id: asset.id, bitmap, depthNormal: depth?.normal ?? null, depth: depth?.depth ?? null }, [bitmap]))
   if (sentCharacter !== sent) return
   useFusion.getState().setCharacter({ id: asset.id, info })
   requestWarp()
-  void runNormals()
-  if (useFusion.getState().matte?.id !== asset.id) void runMatte(asset.id)
+  track(runNormals())
+  if (useFusion.getState().matte?.id !== asset.id) track(runMatte(asset.id))
   requestStats()
 }
 
@@ -96,6 +132,7 @@ let normalsTimer: ReturnType<typeof setTimeout> | undefined
 
 async function runNormals(): Promise<void> {
   clearTimeout(normalsTimer)
+  normalsTimer = undefined
   const character = useFusion.getState().character
   if (!character || useApp.getState().doc.character?.id !== character.id) return
   const run = ++normalsRun
@@ -130,13 +167,13 @@ function coalesce(run: () => Promise<void>): () => void {
     dirty = true
     if (busy) return
     busy = true
-    void (async () => {
+    track((async () => {
       while (dirty) {
         dirty = false
         await run().catch(report)
       }
       busy = false
-    })()
+    })())
   }
 }
 
@@ -146,16 +183,23 @@ const requestWarp = coalesce(async () => {
   const character = useFusion.getState().character
   if (!character || doc.character?.id !== character.id || isIdentityWarp(doc.charWarp)) return
   const geometry = await remote().warpGeometry({ id: character.id, warp: doc.charWarp })
-  if (useFusion.getState().character?.id !== character.id) return
-  useFusion.getState().setWarped({ id: character.id, geometry })
+  if (useFusion.getState().character !== character || useApp.getState().doc.charWarp !== doc.charWarp) return
+  useFusion.getState().setWarped({ id: character.id, geometry, warp: doc.charWarp })
   requestStats()
 })
 
 
 /** 立绘周围的背景统计 */
-const requestStats = coalesce(runStats)
+let statsRevision = 0
+const scheduleStats = coalesce(runStats)
+
+function requestStats(): void {
+  statsRevision++
+  scheduleStats()
+}
 
 async function runStats(): Promise<void> {
+  const revision = statsRevision
   const { doc } = useApp.getState()
   const { background, character } = useFusion.getState()
   const bg = doc.background
@@ -178,14 +222,14 @@ async function runStats(): Promise<void> {
     ground: groundSampling(doc, getDepthResult(bg.id), info),
   })
   const now = useFusion.getState()
-  if (now.background?.id === bg.id && now.character?.id === character.id) now.setStats(stats)
+  if (revision === statsRevision && now.background === background && now.character === character) now.setStats(stats)
 }
 
 /** 编辑器打开期间自动更新融合数据；返回取消订阅函数。 */
 export function startAutoFusion(): () => void {
   const sync = () => {
-    syncBackground().catch(report)
-    syncCharacter().catch(report)
+    track(syncBackground())
+    track(syncCharacter())
   }
   sync()
   const offDepth = useDepth.subscribe((s, prev) => {
@@ -201,13 +245,14 @@ export function startAutoFusion(): () => void {
     if (doc.charWarp !== old.charWarp) requestWarp()
     if (doc.fusion.normals !== old.fusion.normals || doc.charDepthEdit !== old.charDepthEdit) {
       clearTimeout(normalsTimer)
-      normalsTimer = setTimeout(() => void runNormals(), NORMALS_DEBOUNCE)
+      normalsTimer = setTimeout(() => track(runNormals()), NORMALS_DEBOUNCE)
     }
     if (
       doc.charTransform !== old.charTransform ||
       doc.charWarp !== old.charWarp ||
       doc.fusion.depthMeters !== old.fusion.depthMeters ||
       doc.fusion.ground !== old.fusion.ground ||
+      doc.automation.placement !== old.automation.placement ||
       doc.scene !== old.scene ||
       waterActive(doc.focus) !== waterActive(old.focus) ||
       doc.fusion.colorMatch.whiteBalance !== old.fusion.colorMatch.whiteBalance ||
@@ -238,6 +283,9 @@ export function currentFusionParams(doc: DocState): FusionParams | null {
     background: fusion.background.info,
     stats: fusion.stats,
     ambient: getAnalysis(bg.id)?.ambient,
+    localAnalysis: doc.automation.localLight ? getAnalysis(bg.id) : undefined,
+    dragging: !!useApp.getState().gestureBase,
+    receiveShadow: doc.automation.receiveShadow && !!getDepthResult(bg.id)?.metricScale,
     center: { x: box.reduce((s, p) => s + p.x, 0) / 4, y: box.reduce((s, p) => s + p.y, 0) / 4 },
     box: box.length === 4 ? [box[0], box[1], box[2], box[3]] : undefined,
     depth: characterDepth(doc, getDepthResult(bg.id), bbox),

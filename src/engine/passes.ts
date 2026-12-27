@@ -1,6 +1,6 @@
 // 渲染各阶段使用的 TSL 材质。所有中间结果都是线性 sRGB；立绘使用预乘 alpha。
 import * as THREE from 'three/webgpu'
-import { abs, cos, dot, exp, float, fract, fwidth, length, log2, max, mix, normalize, saturate, screenCoordinate, screenUV, select, sin, smoothstep, sqrt, step, texture, uniform, vec2, vec3, vec4 } from 'three/tsl'
+import { abs, cos, dot, exp, float, fract, fwidth, length, log2, max, mix, normalize, positionGeometry, saturate, screenCoordinate, screenUV, select, sin, smoothstep, sqrt, step, texture, uniform, vec2, vec3, vec4 } from 'three/tsl'
 import { belowWaterline, cocPx, isMode, MODE, occlusionStyles, reflectance, REFLECTION_BLUR, reflectionOffset, refraction, sampleLevel, waterDepth, waterEdge, waterWave, type DofUniforms } from './dof'
 import { srgbToLinear } from '@/algo/color'
 import { SURROUND } from './backdrop'
@@ -187,6 +187,7 @@ export function createCharacterPass(
   normalPlaceholder: THREE.Texture,
   rimPlaceholder: THREE.Texture,
   self: FusionNodeInput['self'],
+  receive: FusionNodeInput['receive'],
 ) {
   const u = placement.uniforms
   const fusion = createFusionNode({
@@ -203,12 +204,43 @@ export function createCharacterPass(
     charScale: u.charScale,
     charFlip: u.charFlip,
     self,
+    receive,
   })
+  // 只栅格化立绘矩形。片元仍按 screenUV 和 inside 求值，导出分块与缩放不改变采样位置。
+  const pass = material(fusion.output.mul(placement.inside))
+  const bounded = uniform(0)
+  const pos = positionGeometry.xy
+  const half = u.charSize.mul(u.charScale).mul(0.5).add(1)
+  const local = pos.mul(vec2(1, -1)).mul(half).add(u.charOffset.mul(vec2(u.charFlip, 1)).mul(u.charScale))
+  const c = cos(u.charRotation)
+  const s = sin(u.charRotation)
+  const point = u.charCenter.add(vec2(c.mul(local.x).sub(s.mul(local.y)), s.mul(local.x).add(c.mul(local.y))))
+  const clip = placement.tile.toTarget(point.div(u.docSize)).sub(0.5).mul(vec2(2, -2))
+  pass.vertexNode = vec4(select(bounded.greaterThan(0), clip, pos), 0, 1)
+  // QuadMesh.render 会强制改用全屏三角形的顶点节点，故使用独立矩形和相机。
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), pass)
+  mesh.frustumCulled = false
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
   return {
+    render(renderer: THREE.WebGPURenderer, target: THREE.RenderTarget, mirror = false) {
+      const alpha = renderer.getClearAlpha()
+      // 立绘外预乘 RGBA 必须全为零。倒影仍用全屏矩形和镜像单应变换。
+      bounded.value = mirror ? 0 : 1
+      renderer.setClearAlpha(0)
+      try {
+        renderer.setRenderTarget(target)
+        renderer.render(mesh, camera)
+      } finally {
+        renderer.setClearAlpha(alpha)
+      }
+    },
+    dispose() {
+      mesh.geometry.dispose()
+      pass.dispose()
+    },
     fusion: fusion.uniforms,
     characterNormal: fusion.normal,
     characterRim: fusion.rim,
-    material: material(fusion.output.mul(placement.inside)),
     rimGlow: fusion.rimGlow.mul(placement.inside),
   }
 }

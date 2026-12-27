@@ -75,10 +75,8 @@ export function requestDepth(assetId: string, kind: DepthKind): void {
             : undefined
       const result = await remote().estimate(Comlink.transfer(bitmap, [bitmap]), kind, fixedFov)
       if (gen !== generation) return
-      setDepthResult(assetId, result)
-      useDepth.getState().setJob(assetId, { state: 'done', timings: result.timings, device: result.device, precision: result.precision })
       // 背景 MoGe-2 完成后自动采纳预测 FOV（若无 EXIF）与曼哈顿联合重力姿态
-      if (kind === 'background') {
+      if (kind === 'background' && useApp.getState().doc.background?.id === assetId) {
         const app = useApp.getState()
         const { scene } = app.doc
         const patch: Partial<typeof scene> = {}
@@ -95,6 +93,9 @@ export function requestDepth(assetId: string, kind: DepthKind): void {
         }
         if (Object.keys(patch).length > 0) app.patchScene(patch, false)
       }
+      // 先发布相机标定，再发布深度。光照分析首次就能拿到正确的焦距。
+      setDepthResult(assetId, result)
+      useDepth.getState().setJob(assetId, { state: 'done', timings: result.timings, device: result.device, precision: result.precision })
     } catch (e) {
       if (gen === generation) useDepth.getState().setJob(assetId, { state: 'error', message: e instanceof Error ? e.message : String(e) })
     } finally {

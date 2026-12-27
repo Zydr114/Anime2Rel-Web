@@ -14,9 +14,9 @@ import type { Vec3 } from '@/algo/sh'
 import type { LightType } from '@/lighting/model'
 import { getLightSpec } from '@/lighting/registry'
 import { planeHit, snapDirection, sphereDirection } from '@/scene3d/drag'
-import { characterPlacementFromWorldGround, lampFromWorld, type Scene3dLight, type SceneLayout } from '@/scene3d/layout'
+import { lampFromWorld, type Scene3dLight, type SceneLayout } from '@/scene3d/layout'
 import { directionToCamera, projectToScreen, screenRay, type Projection, type View3dPreset } from '@/scene3d/space'
-import { characterInfo } from '@/state/fusion'
+import { dragWorldGround, finishPlacement, type SnapGesture } from '@/state/placement'
 import { useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
 
@@ -88,13 +88,13 @@ type ActiveDrag =
       alt: boolean
       near: boolean
     }
-  | {
+  | ({
       kind: 'character'
       pointerId: number
       offset: Point
       planeY: number
       heightMeters: number
-    }
+    } & SnapGesture)
 
 export interface View3DOverlayProps {
   /** 当前页面模式：摆放页只显示人物 3D 移动控件，融合页只显示光源 3D 控件，其他页面仅浏览 */
@@ -183,10 +183,7 @@ export function View3DOverlay({
     if (d.kind === 'character') {
       const hit = planeHit(screenRay(p, s), [0, d.planeY, 0], [0, 1, 0])
       if (!hit) return
-      const res = characterPlacementFromWorldGround(app.doc, hit, d.heightMeters, characterInfo(app.doc)?.bbox)
-      if (!res) return
-      app.setCharTransform({ x: res.x, y: res.y, scale: res.scale }, false)
-      app.patchFusion({ depthMeters: res.depthMeters }, false)
+      dragWorldGround(hit, d.heightMeters, d)
       return
     }
 
@@ -229,8 +226,10 @@ export function View3DOverlay({
   const handleEnd = (e: ReactPointerEvent<SVGElement>) => {
     if (dragRef.current?.pointerId !== e.pointerId) return
     e.stopPropagation()
+    const drag = dragRef.current
     dragRef.current = null
-    useApp.getState().endGesture()
+    if (drag.kind === 'character') finishPlacement(drag)
+    else useApp.getState().endGesture()
   }
 
   const guides: ReactNode[] = []

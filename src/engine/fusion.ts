@@ -4,7 +4,7 @@
  * 输入输出都是线性预乘 alpha。
  */
 import * as THREE from 'three/webgpu'
-import { abs, atan, cos, dFdx, dFdy, dot, exp, float, hash, int, length, log2, max, min, mix, normalize, pow, saturate, select, sin, smoothstep, texture, textureSize, uniform, vec2, vec3, vec4 } from 'three/tsl'
+import { abs, atan, cos, dFdx, dFdy, dot, exp, float, Fn, hash, If, int, length, log2, max, min, mix, normalize, pow, saturate, select, sin, smoothstep, texture, textureSize, uniform, vec2, vec3, vec4 } from 'three/tsl'
 import { RIM_DIST_RANGE, RIM_WIDTH } from '@/fusion/normals'
 import { FUSION_LIGHTS, type FusionParams } from '@/fusion/params'
 import type { ShadowParams } from '@/fusion/shadow'
@@ -73,6 +73,8 @@ export interface FusionNodeInput {
   charFlip: THREE.UniformNode<'float', number>
   /** 立绘自身的投影（M8.8d）：阴影贴图与它的参数，relief 为该处立绘的起伏 r（与立绘深度相同的计算） */
   self: { uniforms: ShadowMapUniforms; map: THREE.TextureNode; relief: FloatNode }
+  /** 实景几何对所选光源的遮挡率，已按证据置信度衰减 */
+  receive: { lightIndex: FloatNode; occlusion: FloatNode }
 }
 
 export function createFusionNode(input: FusionNodeInput) {
@@ -96,6 +98,11 @@ export function createFusionNode(input: FusionNodeInput) {
     celSoftness: uniform(0.05),
     inverseReference: uniform(new THREE.Vector3(1, 1, 1)),
     sh: Array.from({ length: 9 }, v3),
+    localEnabled: uniform(0),
+    photoLightIndex: uniform(-1),
+    localU: v3(),
+    localV: v3(),
+    localSamples: Array.from({ length: 15 }, () => uniform(new THREE.Vector4(1, 1, 1, 1))),
     lights: Array.from({ length: FUSION_LIGHTS }, () => ({ ...createTaggedLightUniforms(), highlightScale: uniform(1) })),
     planeK: uniform(0),
     planeDepth: uniform(1),
@@ -187,7 +194,24 @@ export function createFusionNode(input: FusionNodeInput) {
   const down = max(dot(N, u.groundUp).negate(), 0)
   const occlusion = float(1).sub(u.occlusion.mul(float(1).sub(smoothstep(0, u.occlusionRange, h))).mul(down.mul(0.6).add(0.4)))
   const bounce = u.bounceColor.mul(u.bounce.mul(down).mul(float(1).sub(smoothstep(0, u.bounceRange, h))))
-  let irradiance: Vec3Node = max(evalSh(u.sh, N), vec3(0)).mul(occlusion).add(bounce)
+  // 在文档坐标中双线性插值，分块导出与预览共用同一组常量，不额外占用纹理采样槽。
+  const local = Fn(() => {
+    const value = vec4(1).toVar()
+    If(u.localEnabled.greaterThan(0.5), () => {
+      const pixel = vec3(p, 1)
+      const x = saturate(dot(pixel, u.localU)).mul(2)
+      const y = saturate(dot(pixel, u.localV)).mul(4)
+      const row = (j: number) => {
+        const s = u.localSamples
+        return mix(mix(s[j], s[j + 1], saturate(x)), s[j + 2], saturate(x.sub(1)))
+      }
+      let sample: Vec4Node = row(0)
+      for (let j = 1; j < 5; j++) sample = mix(sample, row(3 * j), saturate(y.sub(j - 1)))
+      value.assign(sample)
+    })
+    return value
+  })()
+  let irradiance: Vec3Node = max(evalSh(u.sh, N), vec3(0)).mul(local.rgb).mul(occlusion).add(bounce)
   let rimLight: Vec3Node = vec3(0)
   let standaloneRimLight: Vec3Node = vec3(0)
   let specLight: Vec3Node = vec3(0)
@@ -200,7 +224,10 @@ export function createFusionNode(input: FusionNodeInput) {
     const ev = evalTaggedLight(l, P, N, V)
     const softness = l.params.x
     const shadowed = select(abs(mu.lightIndex.sub(i)).lessThan(0.5), unblocked, float(1))
-    const color = l.color.mul(ev.atten).mul(shadowed)
+    // 两种证据都指向同一实景遮挡时只用更强的一项。立绘自身投影是独立的遮挡。
+    const photo = select(u.photoLightIndex.equal(i), local.a, float(1))
+    const geometry = select(input.receive.lightIndex.equal(i), input.receive.occlusion.oneMinus(), float(1))
+    const color = l.color.mul(ev.atten).mul(shadowed).mul(min(photo, geometry))
     const x = dot(N, ev.dir)
     const wrap = max(x.add(softness).div(softness.add(1)), 0)
     const soft = x.add(1).mul(0.5).pow(2)
@@ -304,6 +331,14 @@ export function applyFusionParams(u: FusionUniforms, params: FusionParams): void
   u.celSoftness.value = Math.max(params.cel.softness, 1e-3)
   u.inverseReference.value.set(...params.inverseReference)
   u.sh.forEach((node, k) => node.value.set(params.ambient[k * 3], params.ambient[k * 3 + 1], params.ambient[k * 3 + 2]))
+  const local = params.localLighting
+  u.localEnabled.value = local ? 1 : 0
+  u.photoLightIndex.value = local?.lightIndex ?? -1
+  if (local) {
+    u.localU.value.set(...local.u)
+    u.localV.value.set(...local.v)
+    u.localSamples.forEach((node, k) => node.value.set(...local.samples[k]))
+  }
   u.lights.forEach((node, i) => {
     applyTaggedLightUniforms(node, params.lights[i], params.referenceDistance)
     node.highlightScale.value = params.lights[i]?.highlightScale ?? 1

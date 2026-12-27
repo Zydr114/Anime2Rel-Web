@@ -10,8 +10,8 @@ import type { LabStats } from './stats'
 
 export interface BackgroundInput {
   id: string
-  /** 原分辨率位图（噪声估计需要原始像素），Worker 用完后关闭 */
-  bitmap: ImageBitmap
+  /** 首次读取时需要原图估计噪声；同一素材刷新深度时复用 Worker 的像素统计。 */
+  bitmap: ImageBitmap | null
   /** 背景深度与天空遮罩（引导分辨率）；深度未就绪时为 null */
   depth: Float32Array | null
   sky: Float32Array | null
@@ -36,9 +36,18 @@ export interface CharacterInput {
   depth: Float32Array | null
 }
 
+/** 单个脚底接触区的中点与横向宽度，均以立绘 UV 表示。 */
+export interface FootContact {
+  u: number
+  v: number
+  width: number
+}
+
 export interface CharacterInfo {
-  /** 不透明区域（alpha > 0.5）的包围盒（立绘 UV）。立绘变形后为变形后的范围，可以超出 [0,1] */
-  bbox: { x0: number; y0: number; x1: number; y1: number }
+  /** 不透明区域的包围盒。边界随变形更新，自动锚点与手动锚点一样始终保存原始 UV。 */
+  bbox: { x0: number; y0: number; x1: number; y1: number; anchor?: { u: number; v: number } }
+  /** 原始立绘 UV 中的 1～2 个可信接触区，未识别时为空。 */
+  contacts?: FootContact[]
   /** 不透明区域内立绘自身深度的中位数，作为起伏的基准；深度未就绪时为 0.5 */
   reliefMedian: number
   /** 立绘底部被裁切（半身像）：不透明区域贴着立绘底边，且最下方几行大部分不透明。按原立绘判断，不受变形影响 */

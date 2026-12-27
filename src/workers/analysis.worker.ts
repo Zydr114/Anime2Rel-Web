@@ -6,21 +6,19 @@ import type { AnalysisRequest, AnalysisResult, AnalysisWorkerApi } from '@/analy
 import type { SceneNormalInput } from '@/analysis/scene'
 
 function unpackAndResizeNormal(packed: Uint8Array, srcW: number, srcH: number, dstW: number, dstH: number): SceneNormalInput {
-  const srcN = srcW * srcH
-  const nx = new Float32Array(srcN)
-  const ny = new Float32Array(srcN)
-  const nz = new Float32Array(srcN)
-  const conf = new Float32Array(srcN)
-  for (let i = 0; i < srcN; i++) {
-    nx[i] = (packed[i * 4] / 255) * 2 - 1
-    ny[i] = (packed[i * 4 + 1] / 255) * 2 - 1
-    nz[i] = (packed[i * 4 + 2] / 255) * 2 - 1
-    conf[i] = packed[i * 4 + 3] / 255
+  // 逐通道复用展开缓冲，避免同时保留四张引导分辨率的浮点图。
+  const channel = new Float32Array(srcW * srcH)
+  const resize = (c: number) => {
+    for (let i = 0; i < channel.length; i++) {
+      const v = packed[i * 4 + c] / 255
+      channel[i] = c === 3 ? v : 2 * v - 1
+    }
+    return resizeBilinear(channel, srcW, srcH, dstW, dstH)
   }
-  const rx = resizeBilinear(nx, srcW, srcH, dstW, dstH)
-  const ry = resizeBilinear(ny, srcW, srcH, dstW, dstH)
-  const rz = resizeBilinear(nz, srcW, srcH, dstW, dstH)
-  const rc = resizeBilinear(conf, srcW, srcH, dstW, dstH)
+  const rx = resize(0)
+  const ry = resize(1)
+  const rz = resize(2)
+  const rc = resize(3)
   const dstN = dstW * dstH
   const normal = new Float32Array(dstN * 3)
   for (let i = 0; i < dstN; i++) {

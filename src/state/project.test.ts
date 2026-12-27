@@ -23,12 +23,13 @@ import {
 } from './project'
 import { createInitialDoc } from './store'
 
-describe('v2/v3 project manifest serialization & migration', () => {
+describe('v2/v3/v4 project manifest serialization & migration', () => {
   const bgRef = { id: 'a1', name: 'street.jpg', width: 1920, height: 1080, sourceWidth: 1920, sourceHeight: 1080, hasTransparency: false }
   const chRef = { id: 'a2', name: 'hero.png', width: 900, height: 1400, sourceWidth: 900, sourceHeight: 1400, hasTransparency: true }
 
-  it('round-trips v3 doc state with all 5 light types, relight mode, and creative wheels', () => {
+  it('round-trips v4 doc state with all 5 light types, relight mode, and creative wheels', () => {
     const doc = createInitialDoc()
+    doc.automation = { placement: true, heightMeters: 1.65, localLight: true, receiveShadow: true }
     doc.background = bgRef
     doc.character = chRef
     doc.scene = {
@@ -66,13 +67,14 @@ describe('v2/v3 project manifest serialization & migration', () => {
     expect(isV2ManifestText(text)).toBe(true)
     const parsed = readManifest(text)
     expect(parsed.formatVersion).toBe(PROJECT_FORMAT_VERSION)
-    expect(parsed.formatVersion).toBe(3)
+    expect(parsed.formatVersion).toBe(4)
     expect(parsed.app).toBe('Anime2Rel')
     expect(manifestPane(parsed)).toBe('post')
     expect(manifestSlots(parsed)).toEqual({ background: 'hash-bg', character: 'hash-ch' })
 
     const restored = conformProject(parsed, { background: bgRef, character: chRef })
-    expect(restored.formatVersion).toBe(3)
+    expect(restored.formatVersion).toBe(4)
+    expect(restored.automation).toEqual(doc.automation)
     expect(restored.scene.fovDeg).toBeCloseTo(42.5)
     expect(restored.scene.fovSource).toBe('vanishing')
     expect(restored.scene.scaleFactor).toBeCloseTo(1.45)
@@ -95,7 +97,7 @@ describe('v2/v3 project manifest serialization & migration', () => {
     expect(restored.grade.creative.split.highlight).toEqual({ hue: 48, amount: 0.3 })
   })
 
-  it('losslessly migrates legacy v2 manifests to v3 in memory', () => {
+  it('losslessly migrates legacy v2 manifests to v4 in memory', () => {
     const v2Manifest = {
       formatVersion: 2,
       app: 'Anime2Rel',
@@ -145,7 +147,7 @@ describe('v2/v3 project manifest serialization & migration', () => {
     expect(parsed.formatVersion).toBe(2)
 
     const restored = conformProject(parsed, { background: bgRef, character: null })
-    expect(restored.formatVersion).toBe(3)
+    expect(restored.formatVersion).toBe(4)
     expect(restored.lighting.lights).toHaveLength(2)
     expect(restored.lighting.lights[0].type).toBe('directional')
     expect(restored.lighting.lights[1].type).toBe('point')
@@ -153,6 +155,18 @@ describe('v2/v3 project manifest serialization & migration', () => {
       expect(restored.lighting.lights[1].position).toEqual({ x: 640, y: 360, depth: 0.62 })
       expect(restored.lighting.lights[1].radius).toBeCloseTo(1.75)
     }
+  })
+
+  it('keeps v3 projects opt-in and validates v4 automation settings', () => {
+    const doc = createInitialDoc()
+    const manifest = projectManifest(doc, 'place', { background: null, character: null })
+    const refs = { background: bgRef, character: chRef }
+    const raw = { ...manifest, doc: { ...manifest.doc, automation: { placement: true, heightMeters: -9, localLight: 1, receiveShadow: 'false' } } }
+    const legacy = readManifest(JSON.stringify({ ...raw, formatVersion: 3 }))
+    expect(conformProject(legacy, refs).automation).toEqual(doc.automation)
+    expect(conformProject(readManifest(JSON.stringify(raw)), refs).automation).toEqual({
+      placement: true, heightMeters: 0.2, localLight: false, receiveShadow: false,
+    })
   })
 
   it('sanitizes invalid light fields and warns instead of coercing unknown light types to directional', () => {

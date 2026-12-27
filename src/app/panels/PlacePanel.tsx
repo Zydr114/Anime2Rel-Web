@@ -30,6 +30,7 @@ import { Segmented } from '@/ui/Segmented'
 import { SelectField } from '@/ui/SelectField'
 import { SliderField } from '@/ui/SliderField'
 import { SwitchRow } from '@/ui/SwitchRow'
+import { AutoPlacement } from './AutoPlacement'
 
 const PLACE_TOOLS: readonly { value: PlaceTool; label: string }[] = [
   { value: 'transform', label: '变换' },
@@ -155,6 +156,7 @@ export function PlacePanel() {
 
   return (
     <div className="space-y-3">
+      <AutoPlacement />
       {/* 画布工具 */}
       <SectionCard title="画布摆放工具">
         <div className="grid grid-cols-3 gap-1.5">
@@ -246,8 +248,10 @@ export function PlacePanel() {
         }
       >
         <SwitchRow
-          label="自动贴合背景深度"
-          description="关闭后可手动调节立绘前后距离（米）"
+          label={doc.automation.placement ? '改用脚下像素深度' : '自动贴合背景深度'}
+          description={doc.automation.placement
+            ? '智能摆放会按支撑面确定距离，手动调整保留到下次摆放'
+            : '关闭后可手动调节立绘前后距离（米）'}
           checked={doc.fusion.depthMeters === null}
           disabled={!doc.character}
           onChange={(auto) => patchFusion({ depthMeters: auto ? null : Number(zMeters.toFixed(2)) })}
@@ -302,8 +306,9 @@ export function PlacePanel() {
 
         <SwitchRow
           label="拖动时按真实深度自动透视缩放"
-          checked={doc.fusion.autoDepthScale}
-          disabled={!doc.character}
+          description={doc.automation.placement ? '智能摆放按目标身高或当前身高缩放' : undefined}
+          checked={doc.automation.placement || doc.fusion.autoDepthScale}
+          disabled={!doc.character || doc.automation.placement}
           onChange={(autoDepthScale) => patchFusion({ autoDepthScale })}
         />
 
@@ -392,9 +397,10 @@ export function PlacePanel() {
             isDisabled={!doc.background || !doc.character}
             onPress={() => {
               if (!doc.background || !doc.character) return
-              setCharTransform(defaultLayerTransform(doc.background, doc.character))
-              setCharWarp(IDENTITY_WARP)
-              patchFusion({ depthMeters: null, ground: null })
+              const charTransform = defaultLayerTransform(doc.background, doc.character)
+              useApp.getState().update((d) => ({
+                ...d, charTransform, charWarp: IDENTITY_WARP, fusion: { ...d.fusion, depthMeters: null, ground: null },
+              }))
             }}
           >
             复位摆放

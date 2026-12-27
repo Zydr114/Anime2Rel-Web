@@ -37,6 +37,7 @@ function syncAll(engine: Engine): void {
   const info = characterInfo(doc)
 
   engine.setBackdrop(ui.colorMode)
+  engine.setInteracting(!!useApp.getState().gestureBase)
   engine.setDocument(doc)
   engine.setDepth('background', bgDepth)
   engine.setDepth('character', chDepth)
@@ -113,15 +114,28 @@ export function startEngineSync(engine: Engine): () => void {
   const stopAnalysis = startAutoAnalysis()
   const stopFusion = startAutoFusion()
 
-  const sync = () => syncAll(engine)
+  const sync = () => engine.syncWhenAvailable(() => syncAll(engine))
   sync()
 
   const unsubs = [
     useApp.subscribe(sync),
-    useDepth.subscribe(sync),
+    useDepth.subscribe((s, prev) => {
+      if (s.resultsVersion !== prev.resultsVersion) sync()
+    }),
     useFusion.subscribe(sync),
-    useLighting.subscribe(sync),
-    useUI.subscribe(sync),
+    useLighting.subscribe((s, prev) => {
+      if (s.analyses !== prev.analyses || s.showBall !== prev.showBall) sync()
+    }),
+    useUI.subscribe((s, prev) => {
+      // 缩放、保存进度、提示消息等不会改变合成结果。
+      if (
+        s.pane !== prev.pane || s.postTab !== prev.postTab || s.gradeTab !== prev.gradeTab ||
+        s.placeTool !== prev.placeTool || s.viewMode !== prev.viewMode || s.colorMode !== prev.colorMode ||
+        s.comparing !== prev.comparing || s.showNormals !== prev.showNormals || s.showOcclusionMask !== prev.showOcclusionMask ||
+        s.debugOverlay !== prev.debugOverlay || s.debugEdgeAlign !== prev.debugEdgeAlign || s.depthColormap !== prev.depthColormap ||
+        s.selectedMaskId !== prev.selectedMaskId || s.showMaskOverlay !== prev.showMaskOverlay
+      ) sync()
+    }),
   ]
 
   return () => {

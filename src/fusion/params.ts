@@ -10,6 +10,7 @@ import { focalLength } from '@/algo/normals'
 import { evalSh, type ShRgb, type Vec3 } from '@/algo/sh'
 import { pointAttenuation, wrapDiffuse } from '@/algo/shading'
 import { monotoneCurve, type MonotoneCurve } from '@/algo/curve'
+import type { AnalysisResult } from '@/analysis/protocol'
 import {
   areaLightBasis,
   LIGHT_TYPE_TAG,
@@ -19,6 +20,7 @@ import {
   type LightTypeTag,
 } from '@/lighting/model'
 import { RELIGHT_STYLES, type FusionDoc, type RelightStyle } from './model'
+import { sampleCharacterLight, type LocalLighting } from './localLighting'
 import type { BackgroundInfo, FusionStats } from './protocol'
 import type { LabStats } from './stats'
 
@@ -231,6 +233,8 @@ export interface FusionParams {
   inverseReference: Vec3
   /** 已乘以环境光倍率 */
   ambient: ShRgb
+  /** 仅修正实际受光，参考曝光与光源打包均使用未遮挡值。 */
+  localLighting: LocalLighting | null
   /** 仅对该灯的高光和常规轮廓光限幅，保持与阴影贴图一致的光源顺序。 */
   lights: (FusionLight & { highlightScale: number })[]
   /** 立绘平面的相机参数：像素 → 相机空间位置 P = ((x − W/2)·k, (H/2 − y)·k, −depth) */
@@ -273,6 +277,11 @@ export interface FusionInputs {
   stats: FusionStats | null
   /** 分析得到的环境光；未分析时为 undefined */
   ambient: ArrayLike<number> | undefined
+  /** 仅开启空间光照时传入 */
+  localAnalysis?: AnalysisResult
+  dragging?: boolean
+  /** 实景投影已启用且具备米制深度时，避免重复估算直射光遮挡。 */
+  receiveShadow?: boolean
   /** 立绘中心（文档像素）与所在的归一化逆深度 */
   center: Point
   /** 立绘变换后不透明区域的四个角（文档像素，顺序 TL/TR/BR/BL；保留旋转朝向） */
@@ -484,10 +493,19 @@ export function fusionParams(input: FusionInputs): FusionParams {
   const character = stats?.character ?? null
   const local = stats?.local ?? null
   const hasStats = !!character && !!local && local.weight > 0
+  const enabled = lighting.lights.filter((l) => l.enabled).slice(0, FUSION_LIGHTS)
+  const localLighting = input.localAnalysis && input.box
+    ? sampleCharacterLight(input.localAnalysis, enabled, input, input.box, input.dragging)
+    : null
 
   // 颜色匹配
   const cat = whiteAdaptation(cm, background?.whitePoint ?? [1, 1, 1])
-  const tone = hasStats ? toneCurve(character, local, cm.tone) : monotoneCurve([0, 0.5, 1], [0, 0.5, 1])
+  // 局部受光已反映明暗变化，影调中间调向全景回收，避免因脚下的色块再把整个人压暗。
+  const sceneMid = input.localAnalysis?.illumination?.midtone
+  const toneTarget = local && localLighting && sceneMid !== undefined
+    ? { ...local, quantiles: local.quantiles.map((q) => q + (sceneMid - local.quantiles[1]) * rl.strength) as Vec3 }
+    : local
+  const tone = hasStats && toneTarget ? toneCurve(character, toneTarget, cm.tone) : monotoneCurve([0, 0.5, 1], [0, 0.5, 1])
   // 影调变化时色度随明度等比缩放，这里按中位数的变化预估缩放后的立绘色度
   const lRatio = hasStats ? tone.ys[1] / Math.max(tone.xs[1], 1e-3) : 1
   const chromaRatio = hasStats && character.chromaP90 > 1e-3 ? local.chromaP90 / (character.chromaP90 * lRatio) : 1
@@ -498,9 +516,10 @@ export function fusionParams(input: FusionInputs): FusionParams {
   const scale = input.depthScale
   const at = unproject(input.center, input.depth, size, fovDeg, scale)
   const referenceDistance = Math.hypot(...at)
-  const visibility =
-    stats && background ? clamp(Math.sqrt(luminance(stats.localColor) / Math.max(luminance(background.meanColor), 1e-4)), ...VISIBILITY) : 1
-  const enabled = lighting.lights.filter((l) => l.enabled).slice(0, FUSION_LIGHTS)
+  const useReceiver = input.receiveShadow && enabled.some((l) => l.type !== 'rim' && l.intensity * luminance(l.color) > 1e-6)
+  const visibility = !input.localAnalysis && !useReceiver && stats && background
+    ? clamp(Math.sqrt(luminance(stats.localColor) / Math.max(luminance(background.meanColor), 1e-4)), ...VISIBILITY)
+    : 1
   const lights: FusionLight[] = enabled.map((l) => packFusionLight(l, size, fovDeg, scale, referenceDistance, visibility))
   const ambient = Float64Array.from(input.ambient ?? new Array<number>(27).fill(0), (v) => v * lighting.ambient)
 
@@ -559,6 +578,7 @@ export function fusionParams(input: FusionInputs): FusionParams {
     cel,
     inverseReference,
     ambient,
+    localLighting,
     lights: scaledLights,
     plane: { k: planeK, depth: D },
     referenceDistance,

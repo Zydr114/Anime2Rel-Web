@@ -1,6 +1,7 @@
 /** 立绘在背景中的位置：不透明区域的包围盒、接地点、物理米制距离与归一化逆深度。 */
 import { docToLayerUV, layerToDoc, type Point, type Size } from '@/algo/geometry'
 import type { DepthResult } from '@/depth/protocol'
+import { waterActive } from '@/focus/model'
 import { sampleDepthMedian } from '@/lighting/sampling'
 import { metersToInverseDepth, resolveCharacterMeters } from '@/spatial/character'
 import { depthScaleFor } from '@/spatial/depthScale'
@@ -52,7 +53,7 @@ export function characterHeight(doc: DocState, bbox: CharacterInfo['bbox'] = FUL
 }
 
 export function groundUV(doc: DocState, bbox: CharacterInfo['bbox'] = FULL_BOX): { u: number; v: number } {
-  const g = doc.fusion.ground
+  const g = doc.fusion.ground ?? (doc.automation?.placement && !waterActive(doc.focus) ? bbox.anchor : undefined)
   if (!g) return { u: (bbox.x0 + bbox.x1) / 2, v: bbox.y1 }
   const p = warpPoint(doc.charWarp, { x: g.u, y: g.v })
   return { u: p.x, v: p.y }

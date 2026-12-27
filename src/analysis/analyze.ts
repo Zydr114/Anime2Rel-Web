@@ -1,6 +1,7 @@
 /** 光源分析的完整流程：准备场景 → 估计器 A–D → 融合（docs/Plan.md §3.2）。可在 Worker 和单测中复用。 */
 import { estimateContours } from './contours'
 import { fuse } from './fuse'
+import { estimateIllumination } from './illumination'
 import type { AnalysisResult } from './protocol'
 import { lumaContrast, prepareScene, type SceneNormalInput } from './scene'
 import { estimateShading } from './shading'
@@ -35,6 +36,7 @@ export function analyze(
     candidates: fused.candidates,
     ambient: Array.from(fused.ambient),
     diffuse: fused.diffuse,
+    illumination: estimateIllumination(scene, fused),
     report: {
       visible: { count: visible.length, sky: visible.filter((v) => v.inSky).length },
       sh: shading ? { direction: shading.direction, confidence: shading.confidence, directionality: shading.directionality, samples: shading.samples } : null,

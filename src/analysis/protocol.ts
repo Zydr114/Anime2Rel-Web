@@ -33,6 +33,28 @@ export interface EstimatorReport {
   contrast: number
 }
 
+/** 只描述照片中实际观测到的表面。缺少同材质参照或几何不可靠的格子留空。 */
+export interface LightProbe {
+  depth: number
+  normal: Vec3
+  confidence: number
+  /** 漫射环境亮度倍率及表面反射色相对场景均值的偏移 */
+  gain: number
+  tint: Vec3
+  /** 原照片主方向光的遮挡率，已计入明暗证据的可信度 */
+  occlusion: number
+}
+
+export interface IlluminationGrid {
+  columns: number
+  rows: number
+  probes: (LightProbe | null)[]
+  /** 对应原始 candidates 下标。阴天或无可靠方向光时为 −1。 */
+  source: number
+  /** 用于稳定自动影调的全景中间调（近似 Oklab 明度） */
+  midtone: number
+}
+
 export interface AnalysisResult {
   /** 分析分辨率 */
   size: Size
@@ -41,6 +63,7 @@ export interface AnalysisResult {
   ambient: number[]
   /** 漫射主导（阴天） */
   diffuse: boolean
+  illumination?: IlluminationGrid
   report: EstimatorReport
   ms: number
 }

@@ -9,6 +9,7 @@ import type { ShRgb, Vec3 } from '@/algo/sh'
 import type { AnalysisResult } from '@/analysis/protocol'
 import { depthScaleFor } from '@/spatial/depthScale'
 import type { DepthResult } from '@/depth/protocol'
+import { photoLightIndex, sampleLocalLight } from '@/fusion/localLighting'
 import { characterDepth } from '@/fusion/placement'
 import type { CharacterInfo } from '@/fusion/protocol'
 import type { DocState } from '@/state/store'
@@ -109,13 +110,22 @@ export function computeBallPreview(
   const { ambient: k, lights } = doc.lighting
   const { fovDeg } = doc.scene
   const scale = depthScaleFor(depth, doc.scene.scaleFactor)
-  const at = unproject(center, characterDepth(doc, depth, bbox), bg, fovDeg, scale)
+  const inverse = characterDepth(doc, depth, bbox)
+  const at = unproject(center, inverse, bg, fovDeg, scale)
   const enabled = lights.filter((l) => l.enabled)
+  const local = doc.automation.localLight && analysis?.illumination
+    ? sampleLocalLight(analysis.illumination, center, { size: bg, depth: inverse, depthScale: scale, fovDeg })
+    : null
+  const source = local && analysis ? photoLightIndex(analysis, enabled) : -1
   return {
     center,
     radius,
-    ambient: Float64Array.from(analysis?.ambient ?? new Array(27).fill(0), (v) => v * k),
-    lights: enabled.map((l) => effectiveLight(l, at, bg, fovDeg, scale)),
+    ambient: Float64Array.from(analysis?.ambient ?? new Array(27).fill(0), (v, i) => v * k * (local?.[i % 3] ?? 1)),
+    lights: enabled.map((l, i) => {
+      const light = effectiveLight(l, at, bg, fovDeg, scale)
+      if (i === source && local) light.color = light.color.map((v) => v * local[3]) as Vec3
+      return light
+    }),
     ids: enabled.map((l) => l.id),
   }
 }

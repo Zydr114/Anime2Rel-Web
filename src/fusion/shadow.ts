@@ -22,6 +22,7 @@ import { waterActive } from '@/focus/model'
 import { effectiveLight } from '@/lighting/preview'
 import { getLightSpec } from '@/lighting/registry'
 import type { DocState } from '@/state/store'
+import { contactPatches } from './contacts'
 import type { ShadowMode } from './model'
 import { characterBox, characterDepth, characterGround, characterHeight, characterOutline, groundUV, layerUVToDoc } from './placement'
 import { ROW_BINS, type CharacterInfo } from './protocol'
@@ -55,6 +56,8 @@ export interface ShadowParams {
     center: Point
     dir: Point
     axes: [number, number]
+    /** 第二只脚共用主接触区的方向、颜色与柔和度。 */
+    secondary?: { center: Point; axes: [number, number] }
     softness: number
     /** 阴影最深处的颜色倍率 */
     tint: Vec3
@@ -194,12 +197,19 @@ export function shadowParams({ doc, background, info, ambient, character, ground
 
   // 接触阴影：宽度取脚部的不透明宽度，扁度取视线与地面法线夹角的余弦
   const { u, v } = groundUV(doc, bbox)
-  const span = info ? footSpan(info, v) : null
-  const uc = span ? (span.u0 + span.u1) / 2 : u
-  const half = (span ? (span.u1 - span.u0) / 2 : 0.15 * (bbox.x1 - bbox.x0)) * ch.width * t.scale
+  const feet = info ? contactPatches(doc, info) : []
+  const span = info && !feet.length ? footSpan(info, v) : null
   const aspect = Math.min(0.6, Math.max(0.1, Math.abs(dot(normal, normalize([-at[0], -at[1], -at[2]])))))
-  const a = Math.max(2, half * s.contactSize * 1.15)
-  const center = layerUVToDoc(doc, { x: uc, y: v })
+  const ellipse = (x: number, y: number, width: number) => {
+    const a = Math.max(2, (width / 2) * ch.width * t.scale * s.contactSize * 1.15)
+    const axes: [number, number] = [a, Math.max(1.5, a * aspect)]
+    return { center: layerUVToDoc(doc, { x, y }), axes }
+  }
+  const [first, second] = feet
+  const primary = first
+    ? ellipse(first.u, first.v, first.width)
+    : ellipse(span ? (span.u0 + span.u1) / 2 : u, v, span ? span.u1 - span.u0 : 0.3 * (bbox.x1 - bbox.x0))
+  const secondary = second ? ellipse(second.u, second.v, second.width) : undefined
 
   // 阴影颜色：挡住主光源（地面上贡献最大的光源，自动忽略独立轮廓光 rim）后剩下的光照与全部光照之比
   const amb: ShRgb = Float64Array.from(ambient ?? new Array<number>(27).fill(0), (x) => x * doc.lighting.ambient)
@@ -297,7 +307,7 @@ export function shadowParams({ doc, background, info, ambient, character, ground
     depthScale: scale,
     focal,
     normal,
-    contact: { strength: s.contact, center, dir: horizonLine(doc.scene, bg).dir, axes: [a, Math.max(1.5, a * aspect)], softness: s.contactSoftness, tint: contactTint },
+    contact: { strength: s.contact, ...primary, secondary, dir: horizonLine(doc.scene, bg).dir, softness: s.contactSoftness, tint: contactTint },
     cast,
     mode,
     figure: { planeZ: groundZ, relief, reference, height },

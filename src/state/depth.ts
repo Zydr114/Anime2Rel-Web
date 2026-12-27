@@ -2,6 +2,7 @@
 import { create } from 'zustand'
 import { DEFAULT_MODEL_ID, MODEL_SOURCES, type Device, type ModelId, type ModelSource, type Precision } from '@/depth/models'
 import type { AttemptFailure, DepthResult, EstimateTimings, LoadPhase, ModelInfo } from '@/depth/protocol'
+import { useLighting } from './lighting'
 
 export type DebugView = 'composite' | 'depth' | 'normal' | 'sky' | 'focus'
 
@@ -66,5 +67,7 @@ export function setDepthResult(assetId: string, result: DepthResult): void {
 
 export function clearDepthResults(): void {
   results.clear()
+  // 旧深度关联的分析任务会丢弃迟到的结果，不能让导出继续等待这些任务。
+  useLighting.setState({ analyses: {} })
   useDepth.getState().bumpResults()
 }

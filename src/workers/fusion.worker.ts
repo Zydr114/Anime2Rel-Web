@@ -10,6 +10,7 @@ import { oklabImage } from '@/algo/oklab'
 import { quantiles, resizeBilinear } from '@/algo/raster'
 import type { Vec3 } from '@/algo/sh'
 import { DEFAULT_NORMAL_OPTIONS, depthToNormals, packNormals } from '@/algo/normals'
+import { contactAnchor, detectFootContacts } from '@/fusion/contacts'
 import type { DepthEditRaster } from '@/fusion/depthEdit'
 import { estimateForeground } from '@/fusion/matte'
 import { characterNormals, rimMap } from '@/fusion/normals'
@@ -43,6 +44,7 @@ interface Background {
   depth: Float32Array | null
   sky: Float32Array | null
   clipped: Uint8Array
+  noise: Vec3
 }
 
 interface Character {
@@ -59,6 +61,9 @@ interface Character {
   edited: { delta: Float32Array; depthNormal: Uint8Array } | null
   /** 统计分辨率下的线性 RGB 与 alpha */
   small: { linear: Float32Array; alpha: Float32Array }
+  geometry: Omit<CharacterInfo, 'reliefMedian'>
+  /** 拖动时白平衡矩阵不变，立绘自身的颜色统计也不变。 */
+  adapted: { cat: StatsRequest['cat']; stats: FusionStats['character'] } | null
   /** 轮廓光的边缘带，只与立绘本身有关，首次求法线时计算 */
   rim: Uint8Array | null
   matte: Omit<MatteMap, 'width' | 'height'> | null
@@ -154,80 +159,105 @@ function sampleBilinear(src: Float32Array, width: number, height: number, u: num
   return top * (1 - fy) + bottom * fy
 }
 
+/** 同一背景调整视场角或重估深度时，沿用与深度无关的像素统计。 */
+function readBackground({ id, bitmap }: BackgroundInput): Background {
+  if (!bitmap) throw new Error('背景像素尚未缓存')
+  const { width, height } = fitWithin(bitmap, STATS_EDGE)
+  const data = pixels(bitmap, 0, 0, bitmap.width, bitmap.height, width, height)
+  const n = width * height
+  const linear = new Float32Array(n * 3)
+  const clipped = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < 3; c++) linear[i * 3 + c] = srgbToLinear(data[i * 4 + c] / 255)
+    clipped[i] = data[i * 4] >= CLIP || data[i * 4 + 1] >= CLIP || data[i * 4 + 2] >= CLIP ? 1 : 0
+  }
+  return { id, width, height, linear, lab: oklabImage(linear), clipped, noise: estimateNoise(bitmap), depth: null, sky: null }
+}
+
+function characterGeometry(alpha: Float32Array, width: number, height: number): Character['geometry'] {
+  const geometry = opaqueGeometry(alpha, width, height)
+  if (!geometry) return { bbox: { x0: 0, y0: 0, x1: 1, y1: 1 }, cut: false, rows: emptyRows(), rowSpan: [0, 1] }
+  const cut = geometry.bbox.y1 >= CUT_EDGE && geometry.bottomCoverage > CUT_COVERAGE
+  const contacts = cut ? [] : detectFootContacts(alpha, width, height, geometry.bbox)
+  const bbox = { ...geometry.bbox, anchor: contactAnchor(contacts) }
+  return { bbox, contacts, cut, rows: geometry.rows, rowSpan: [0, 1] }
+}
+
+function readCharacter({ id, bitmap }: CharacterInput): Character {
+  const { width, height } = bitmap
+  const data = pixels(bitmap, 0, 0, width, height, width, height)
+  const n = width * height
+  const rgb = new Float32Array(n * 3)
+  const alpha = new Float32Array(n)
+  const premul = new Float32Array(n * 3)
+  for (let i = 0; i < n; i++) {
+    const a = data[i * 4 + 3] / 255
+    alpha[i] = a
+    for (let c = 0; c < 3; c++) {
+      const v = data[i * 4 + c] / 255
+      rgb[i * 3 + c] = v
+      premul[i * 3 + c] = srgbToLinear(v) * a
+    }
+  }
+  // 统计分辨率：按预乘值缩放，再除回 alpha
+  const small = fitWithin({ width, height }, CHAR_STATS_EDGE)
+  const sp = resizeBilinear(premul, width, height, small.width, small.height, 3)
+  const sa = resizeBilinear(alpha, width, height, small.width, small.height)
+  for (let i = 0; i < sa.length; i++) for (let c = 0; c < 3; c++) sp[i * 3 + c] = sa[i] > 1e-3 ? sp[i * 3 + c] / sa[i] : 0
+  return {
+    id, width, height, rgb, alpha, geometry: characterGeometry(alpha, width, height),
+    small: { linear: sp, alpha: sa }, adapted: null, depthNormal: null, depth: null, edited: null, rim: null, matte: null,
+  }
+}
+
 const api: FusionWorkerApi = {
   async setBackground(input: BackgroundInput): Promise<BackgroundInfo> {
-    const { bitmap } = input
     try {
-      const { width, height } = fitWithin(bitmap, STATS_EDGE)
-      const data = pixels(bitmap, 0, 0, bitmap.width, bitmap.height, width, height)
-      const n = width * height
-      const linear = new Float32Array(n * 3)
-      const clipped = new Uint8Array(n)
-      for (let i = 0; i < n; i++) {
-        for (let c = 0; c < 3; c++) linear[i * 3 + c] = srgbToLinear(data[i * 4 + c] / 255)
-        clipped[i] = data[i * 4] >= CLIP || data[i * 4 + 1] >= CLIP || data[i * 4 + 2] >= CLIP ? 1 : 0
-      }
-      const ds = input.depthSize
-      const depth = input.depth && ds ? resizeBilinear(input.depth, ds.width, ds.height, width, height) : null
-      const sky = input.sky && ds ? resizeBilinear(input.sky, ds.width, ds.height, width, height) : null
-      background = { id: input.id, width, height, linear, lab: oklabImage(linear), depth, sky, clipped }
-
-      const ground = Uint8Array.from({ length: n }, (_, i) => (!clipped[i] && (sky?.[i] ?? 0) < 0.5 ? 1 : 0))
-      const mean = [0, 0, 0]
-      let count = 0
-      for (let i = 0; i < n; i++) {
-        if (!ground[i]) continue
-        for (let c = 0; c < 3; c++) mean[c] += linear[i * 3 + c]
-        count++
-      }
-      return {
-        whitePoint: whitePoint(linear, ground),
-        noise: estimateNoise(bitmap),
-        meanColor: (count ? mean.map((v) => v / count) : [0.18, 0.18, 0.18]) as Vec3,
-      }
+      if (background?.id !== input.id) background = readBackground(input)
     } finally {
-      bitmap.close()
+      input.bitmap?.close()
+    }
+    const { linear, clipped, width, height, noise } = background
+    const ds = input.depthSize
+    background.depth = input.depth && ds ? resizeBilinear(input.depth, ds.width, ds.height, width, height) : null
+    background.sky = input.sky && ds ? resizeBilinear(input.sky, ds.width, ds.height, width, height) : null
+
+    // 天空遮罩更新会改变白点和平均颜色，不能随原图缓存。
+    const ground = new Uint8Array(width * height)
+    const mean = [0, 0, 0]
+    let count = 0
+    for (let i = 0; i < ground.length; i++) {
+      if (clipped[i] || (background.sky?.[i] ?? 0) >= 0.5) continue
+      ground[i] = 1
+      for (let c = 0; c < 3; c++) mean[c] += linear[i * 3 + c]
+      count++
+    }
+    return {
+      whitePoint: whitePoint(linear, ground),
+      noise,
+      meanColor: (count ? mean.map((v) => v / count) : [0.18, 0.18, 0.18]) as Vec3,
     }
   },
 
   async setCharacter(input: CharacterInput): Promise<CharacterInfo> {
-    const { bitmap } = input
-    const { width, height } = bitmap
-    const data = pixels(bitmap, 0, 0, width, height, width, height)
-    bitmap.close()
-    const n = width * height
-    const rgb = new Float32Array(n * 3)
-    const alpha = new Float32Array(n)
-    const premul = new Float32Array(n * 3)
-    for (let i = 0; i < n; i++) {
-      const a = data[i * 4 + 3] / 255
-      alpha[i] = a
-      for (let c = 0; c < 3; c++) {
-        const v = data[i * 4 + c] / 255
-        rgb[i * 3 + c] = v
-        premul[i * 3 + c] = srgbToLinear(v) * a
-      }
+    const { width, height } = input.bitmap
+    try {
+      if (character?.id !== input.id || character.width !== width || character.height !== height) character = readCharacter(input)
+    } finally {
+      input.bitmap.close()
     }
-    // 统计分辨率：按预乘值缩放，再除回 alpha
-    const small = fitWithin({ width, height }, CHAR_STATS_EDGE)
-    const sp = resizeBilinear(premul, width, height, small.width, small.height, 3)
-    const sa = resizeBilinear(alpha, width, height, small.width, small.height)
-    for (let i = 0; i < sa.length; i++) for (let c = 0; c < 3; c++) sp[i * 3 + c] = sa[i] > 1e-3 ? sp[i * 3 + c] / sa[i] : 0
-    const previous = character
-    const depth = input.depth?.length === n ? input.depth : null
-    character = { id: input.id, width, height, rgb, alpha, depthNormal: input.depthNormal, depth, edited: null, small: { linear: sp, alpha: sa }, rim: null, matte: null }
-    // 同一张立绘只是深度结果更新时，沿用只与像素有关的结果
-    if (previous?.id === input.id && previous.width === width && previous.height === height) {
-      character.rim = previous.rim
-      character.matte = previous.matte
+    // 保留同一张立绘的像素、脚底几何和边缘缓存，仅清除依赖上次深度的法线修正。
+    character.depthNormal = input.depthNormal
+    character.edited = null
+    const depth = input.depth?.length === width * height ? input.depth : null
+    character.depth = depth
+    let reliefMedian = 0.5
+    if (depth) {
+      const opaque = new Uint8Array(depth.length)
+      for (let i = 0; i < depth.length; i++) if (character.alpha[i] > 0.5) opaque[i] = 1
+      reliefMedian = quantiles(depth, [0.5], opaque)?.[0] ?? 0.5
     }
-
-    const opaque = Uint8Array.from(alpha, (a) => (a > 0.5 ? 1 : 0))
-    const reliefMedian = (depth ? quantiles(depth, [0.5], opaque)?.[0] : undefined) ?? 0.5
-    const geometry = opaqueGeometry(alpha, width, height)
-    if (!geometry) return { bbox: { x0: 0, y0: 0, x1: 1, y1: 1 }, reliefMedian, cut: false, rows: emptyRows(), rowSpan: [0, 1] }
-    const cut = geometry.bbox.y1 >= CUT_EDGE && geometry.bottomCoverage > CUT_COVERAGE
-    return { bbox: geometry.bbox, reliefMedian, cut, rows: geometry.rows, rowSpan: [0, 1] }
+    return { ...character.geometry, reliefMedian }
   },
 
   async normals(request: NormalRequest): Promise<NormalMap> {
@@ -298,10 +328,14 @@ const api: FusionWorkerApi = {
     const ch = character
     let characterStats = null
     if (ch && ch.id === request.characterId) {
-      const { linear, alpha } = ch.small
-      const adapted = new Float32Array(linear.length)
-      for (let i = 0; i < alpha.length; i++) adapted.set(mat3Vec(request.cat, [linear[i * 3], linear[i * 3 + 1], linear[i * 3 + 2]]), i * 3)
-      characterStats = labStats(oklabImage(adapted), Float32Array.from(alpha, (a) => (a > 0.5 ? 1 : 0)))
+      const cached = ch.adapted
+      if (!cached || !request.cat.every((v, i) => cached.cat[i] === v)) {
+        const { linear, alpha } = ch.small
+        const adapted = new Float32Array(linear.length)
+        for (let i = 0; i < alpha.length; i++) adapted.set(mat3Vec(request.cat, [linear[i * 3], linear[i * 3 + 1], linear[i * 3 + 2]]), i * 3)
+        ch.adapted = { cat: request.cat, stats: labStats(oklabImage(adapted), Float32Array.from(alpha, (a) => (a > 0.5 ? 1 : 0))) }
+      }
+      characterStats = ch.adapted?.stats ?? null
     }
     if (!bg || bg.id !== request.backgroundId) return { character: characterStats, local: null, localColor: [0.18, 0.18, 0.18], groundColor: null }
 

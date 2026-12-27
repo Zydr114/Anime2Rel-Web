@@ -17,7 +17,7 @@ export function clampScaleFactor(factor: number | undefined): number {
 }
 
 /** 当前背景深度对应的物理米制换算参数（含 scene.scaleFactor 修正） */
-export function depthScaleFor(depth: DepthResult | undefined, scaleFactor = 1): DepthScale {
+export function depthScaleFor(depth: Pick<DepthResult, 'metricScale'> | undefined, scaleFactor = 1): DepthScale {
   const base = depth?.metricScale ?? FALLBACK_METRIC_SCALE
   const s = clampScaleFactor(scaleFactor)
   if (Math.abs(s - 1) < 1e-6) return base

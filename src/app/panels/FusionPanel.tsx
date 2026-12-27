@@ -69,6 +69,7 @@ const BG_RELIGHT_MODE_OPTIONS: readonly { value: BackgroundRelightMode; label: s
 
 export function FusionPanel() {
   const doc = useApp((s) => s.doc)
+  const patchAutomation = useApp((s) => s.patchAutomation)
   const addLight = useApp((s) => s.addLight)
   const updateLight = useApp((s) => s.updateLight)
   const removeLight = useApp((s) => s.removeLight)
@@ -548,6 +549,24 @@ export function FusionPanel() {
         title="同步重光照"
         trailing={<span className="md-chip primary">MoGe-2 法线</span>}
       >
+        <SwitchRow
+          label="空间局部光照"
+          description={analysis?.state === 'done'
+            ? analysis.result.illumination ? '按周围明暗和反射色分区补光，保留独立手动灯' : '可比较的表面不足，沿用全局光照'
+            : analysis?.state === 'error' ? '背景分析失败，沿用全局光照' : '等待背景光照分析，暂用全局光照'}
+          checked={doc.automation.localLight}
+          onChange={(localLight) => patchAutomation({ localLight })}
+        />
+        <SwitchRow
+          label="接收实景投影"
+          description={!bgDepth?.metricScale
+            ? '需要米制背景深度，建议使用 MoGe-2'
+            : lights.some((l) => l.enabled && l.type !== 'rim' && l.intensity > 0)
+              ? '由主光和画面内的实景遮挡计算，独立于立绘投地阴影'
+              : '请启用至少一盏可照亮立绘的光源'}
+          checked={doc.automation.receiveShadow}
+          onChange={(receiveShadow) => patchAutomation({ receiveShadow })}
+        />
         <SwitchRow
           label="同步背景重光照"
           description="基于原图光照基准进行退光取代或新增光源补光"

@@ -6,10 +6,10 @@
  * 会让影子边缘出现斑点（M8.8d）。
  */
 import * as THREE from 'three/webgpu'
-import { abs, cos, dot, float, length, log2, max, min, mix, normalize, select, sin, smoothstep, step, uniform, vec2, vec3, vec4 } from 'three/tsl'
+import { Fn, If, abs, cos, dot, float, length, log2, max, min, mix, normalize, select, sin, smoothstep, step, uniform, vec2, vec3, vec4 } from 'three/tsl'
 import type { ShadowParams } from '@/fusion/shadow'
 import { sampleLevel } from './dof'
-import { material, type FloatNode, type Vec3Node } from './nodes'
+import { material, type FloatNode, type Vec2Node, type Vec3Node } from './nodes'
 import type { Placement } from './passes'
 import { shadowLookup, type ShadowMapUniforms } from './shadowMap'
 
@@ -32,6 +32,8 @@ export function createShadowUniforms() {
     contactCenter: uniform(new THREE.Vector2()),
     contactDir: uniform(new THREE.Vector2(1, 0)),
     contactAxes: uniform(new THREE.Vector2(1, 1)),
+    /** xy 第二只脚的中心，zw 为半轴，z=0 时跳过。 */
+    contactSecond: uniform(new THREE.Vector4(0, 0, 0, 0)),
     contactSoftness: uniform(0.5),
     contactTint: uniform(new THREE.Vector3(1, 1, 1)),
     castStrength: uniform(0),
@@ -63,10 +65,19 @@ export function createShadowPass(
   const pu = placement.uniforms
   const p = placement.p
 
-  // 接触阴影：以脚部为中心、与地平线平行的椭圆
-  const d = p.sub(u.contactCenter)
-  const r = length(vec2(dot(d, u.contactDir), dot(d, vec2(u.contactDir.y.negate(), u.contactDir.x))).div(u.contactAxes))
-  const contact = float(1).sub(smoothstep(float(1).sub(mix(0.25, 1, u.contactSoftness)), 1, r))
+  // 双脚各自软化，再合并覆盖率。相交处只应用一次阴影颜色。
+  const contact = Fn(() => {
+    const falloff = (center: Vec2Node, axes: Vec2Node) => {
+      const d = p.sub(center)
+      const r = length(vec2(dot(d, u.contactDir), dot(d, vec2(u.contactDir.y.negate(), u.contactDir.x))).div(axes))
+      return smoothstep(float(1).sub(mix(0.25, 1, u.contactSoftness)), 1, r)
+    }
+    const visible = falloff(u.contactCenter, u.contactAxes).toVar()
+    If(u.contactSecond.z.greaterThan(0), () => {
+      visible.mulAssign(falloff(u.contactSecond.xy, u.contactSecond.zw))
+    })
+    return float(1).sub(visible)
+  })()
 
   // 当前像素的视线与地面平面的交点（沿光轴的距离 t，单位与 groundZ 一致）
   const half = pu.docSize.mul(0.5)
@@ -123,6 +134,9 @@ export function applyShadowParams(u: ShadowUniforms, params: ShadowParams): void
   u.contactCenter.value.set(contact.center.x, contact.center.y)
   u.contactDir.value.set(contact.dir.x, contact.dir.y)
   u.contactAxes.value.set(...contact.axes)
+  const second = contact.secondary
+  if (second) u.contactSecond.value.set(second.center.x, second.center.y, ...second.axes)
+  else u.contactSecond.value.set(0, 0, 0, 0)
   u.contactSoftness.value = contact.softness
   u.contactTint.value.set(...contact.tint)
   u.castStrength.value = cast.strength

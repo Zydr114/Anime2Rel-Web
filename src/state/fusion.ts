@@ -7,7 +7,7 @@ import type { DocState } from './store'
 interface FusionStore {
   background: { id: string; info: BackgroundInfo } | null
   character: { id: string; info: CharacterInfo } | null
-  warped: { id: string; geometry: WarpedGeometry } | null
+  warped: { id: string; warp: DocState['charWarp']; geometry: WarpedGeometry } | null
   normals: { id: string; map: NormalMap } | null
   matte: { id: string; map: MatteMap } | null
   stats: FusionStats | null
@@ -39,8 +39,9 @@ export function characterInfo(doc: DocState): CharacterInfo | undefined {
   if (!ch) return undefined
   const f = useFusion.getState()
   if (f.character?.id !== ch.id) return undefined
-  if (!isIdentityWarp(doc.charWarp) && f.warped?.id === ch.id) {
-    return { ...f.character.info, ...f.warped.geometry }
+  if (!isIdentityWarp(doc.charWarp) && f.warped?.id === ch.id && f.warped.warp === doc.charWarp) {
+    const { geometry } = f.warped
+    return { ...f.character.info, ...geometry, bbox: { ...geometry.bbox, anchor: f.character.info.bbox.anchor } }
   }
   return f.character.info
 }

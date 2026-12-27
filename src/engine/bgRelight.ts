@@ -22,14 +22,14 @@ import {
   saturate,
   select,
   smoothstep,
-  step,
   uniform,
   vec2,
   vec3,
 } from 'three/tsl'
 import { BG_BASE_LIGHTS, type BackgroundRelightParams } from '@/fusion/bgRelight'
-import { FUSION_LIGHTS } from '@/fusion/params'
-import { sampleLevel } from './dof'
+import { FUSION_LIGHTS, type FusionLight } from '@/fusion/params'
+import { LIGHT_TYPE_TAG } from '@/lighting/model'
+import { sceneRaySample } from './depthVisibility'
 import { applyTaggedLightUniforms, createTaggedLightUniforms, evalTaggedLight } from './lightEval'
 import { evalSh, type FloatNode, type Vec2Node, type Vec3Node, type Vec4Node } from './nodes'
 
@@ -143,21 +143,12 @@ export function createBackgroundRelightNode(input: BackgroundRelightInput) {
               const Q = P0.add(sDir.mul(t))
               const qz = Q.z.negate()
               If(qz.greaterThan(1e-3), () => {
-                const qUV = vec2(
-                  float(0.5).add(Q.x.div(qz).mul(u.focal).div(input.docSize.x)),
-                  float(0.5).sub(Q.y.div(qz).mul(u.focal).div(input.docSize.y)),
-                )
-                const inBounds = step(0, qUV.x).mul(step(qUV.x, 1)).mul(step(0, qUV.y)).mul(step(qUV.y, 1))
-                const auxSample = sampleLevel(input.aux, qUV, 0)
-                const invZBg = max(auxSample.r.mul(u.depthScale.x).add(u.depthScale.y), max(u.depthScale.z, 1e-6))
-                const zBg = float(1).div(invZBg)
-                const dz = qz.sub(zBg)
+                const { gap: dz, confidence } = sceneRaySample(Q, u.focal, input.docSize, u.depthScale, input.aux)
                 const biasZ = max(qz.mul(0.012), 0.012).mul(slopeScale)
                 const penumbraEnd = biasZ.mul(float(2.4).add(sSoft.mul(2.2)))
                 const hit = smoothstep(biasZ, penumbraEnd, dz)
                   .mul(float(1).sub(smoothstep(maxThicknessZ.mul(0.55), maxThicknessZ, dz)))
-                  .mul(float(1).sub(auxSample.g))
-                  .mul(inBounds)
+                  .mul(confidence)
                 const fade = float(1).sub(s.mul(0.45))
                 occ.assign(max(occ, hit.mul(fade)))
               })
@@ -258,6 +249,14 @@ export function createBackgroundRelightNode(input: BackgroundRelightInput) {
 }
 
 export type BackgroundRelightUniforms = ReturnType<typeof createBackgroundRelightNode>['uniforms']
+
+/** 参数按每次同步重新计算，不能用对象身份判等。光源的有效半径已打包到 params[1]，
+ * referenceDistance 只填充空槽，方向光不受半径影响。这样单纯移动角色不必重画整幅日照背景。 */
+export function backgroundRelightKey(params: BackgroundRelightParams | null): string {
+  if (!params?.enabled) return ''
+  const effective = (l: FusionLight) => l.typeTag === LIGHT_TYPE_TAG.directional ? { ...l, params: [l.params[0]] } : l
+  return JSON.stringify({ ...params, referenceDistance: undefined, baseLights: params.baseLights.map(effective), lights: params.lights.map(effective) })
+}
 
 export function applyBackgroundRelightParams(u: BackgroundRelightUniforms, params: BackgroundRelightParams | null, allow: boolean): void {
   const active = allow && !!params?.enabled
