@@ -9,7 +9,7 @@ import { inverseDepth, normalize, pixelToRay, sceneDepth, unproject } from '@/al
 import { linearToHex } from '@/algo/color'
 import { clamp, docToScreen, screenToDoc, type Point, type Size, type ViewTransform } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
-import { hasLightPosition, MAX_LIGHT_DEPTH, MAX_LIGHTS, newLightAt, type Light } from '@/lighting/model'
+import { hasLightPosition, MAX_LIGHT_DEPTH, MAX_LIGHTS, newLightAt, resolveActiveLight, type Light } from '@/lighting/model'
 import { pickColor, sampleDepth } from '@/lighting/sampling'
 import { depthScaleFor } from '@/spatial/depthScale'
 import { getDepthResult } from '@/state/depth'
@@ -96,7 +96,7 @@ export function LightOverlay({ view, viewport }: LightOverlayProps) {
         useUI.getState().notify(light.type === 'directional' ? '已根据天空位置添加太阳方向光' : '已按背景深度放置点光源')
       }
     } else if (lState.tool === 'pick') {
-      const targetId = lState.selectedId ?? app.doc.lighting.lights[0]?.id ?? null
+      const targetId = resolveActiveLight(app.doc.lighting.lights, lState.selectedId)?.id
       const color = targetId ? pickColor(stBg.id, pt, stBg) : null
       if (targetId && color) {
         app.updateLight(targetId, { color, kelvin: null })

@@ -106,6 +106,11 @@ export interface RimLight extends LightBase {
 
 export type Light = DirectionalLight | PointLight | SpotLight | AreaLight | RimLight
 
+/** 删除或撤销光源后，检查器和画布吸管仍应操作同一盏可见的灯。 */
+export function resolveActiveLight(lights: readonly Light[], selectedId: string | null): Light | null {
+  return lights.find((light) => light.id === selectedId) ?? lights[0] ?? null
+}
+
 /** 用于状态更新的分布式局部补丁类型 */
 export type LightPatch =
   | Partial<Omit<DirectionalLight, 'id' | 'type'>>

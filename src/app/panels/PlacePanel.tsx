@@ -25,6 +25,7 @@ import { regionColor, useRegionTool, type BrushTool } from '@/state/regions'
 import { useApp } from '@/state/store'
 import { useUI, type PlaceTool } from '@/state/ui'
 import { Button } from '@/ui/Button'
+import { ColorField } from '@/ui/ColorField'
 import { SectionCard } from '@/ui/SectionCard'
 import { Segmented } from '@/ui/Segmented'
 import { SelectField } from '@/ui/SelectField'
@@ -787,16 +788,7 @@ function OcclusionStyleControls({
                     format={(v) => `${Math.round(v * 100)}%`}
                     onChange={(reflectionRipple) => onChange({ reflectionRipple })}
                   />
-                  <label className="flex items-center justify-between text-[13px] cursor-pointer">
-                    <span style={{ color: 'var(--on-surface-variant)' }}>倒影水体滤色</span>
-                    <input
-                      type="color"
-                      value={style.waterColor}
-                      disabled={disabled}
-                      className="w-8 h-7 rounded border-0 bg-transparent cursor-pointer"
-                      onChange={(e) => onChange({ waterColor: e.target.value })}
-                    />
-                  </label>
+                  <ColorField label="倒影水体滤色" value={style.waterColor} disabled={disabled} onChange={(hex) => onChange({ waterColor: hex })} />
                 </>
               )}
             </>

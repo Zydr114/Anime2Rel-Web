@@ -19,6 +19,7 @@ import {
   MAX_LIGHT_DEPTH,
   MAX_LIGHTS,
   pointLightRadius,
+  resolveActiveLight,
   type LightType,
 } from '@/lighting/model'
 import { computeBallPreview } from '@/lighting/preview'
@@ -32,6 +33,7 @@ import { useLighting } from '@/state/lighting'
 import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
 import { Button } from '@/ui/Button'
+import { ColorField } from '@/ui/ColorField'
 import { DirectionSphere } from '@/ui/DirectionSphere'
 import { Disclosure } from '@/ui/Disclosure'
 import { SectionCard } from '@/ui/SectionCard'
@@ -100,7 +102,7 @@ export function FusionPanel() {
   const sceneRange = sceneRangeMeters(bgDepth, doc.scene.scaleFactor)
 
   const lights = doc.lighting.lights
-  const activeLight = lights.find((l) => l.id === selectedId) ?? lights[0] ?? null
+  const activeLight = resolveActiveLight(lights, selectedId)
   const activeSpec = activeLight ? getLightSpec(activeLight.type) : null
   const activeColorHex = activeLight ? linearToHex(activeLight.color) : '#ffffff'
   const activeKelvin = activeLight ? (activeLight.kelvin ?? nearestKelvin(activeLight.color)) : 5600
@@ -265,18 +267,16 @@ export function FusionPanel() {
               )}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <label className="text-[13px] flex items-center gap-2 cursor-pointer" style={{ color: 'var(--on-surface-variant)' }}>
-                    <span>光色</span>
-                    <input
-                      type="color"
-                      value={activeColorHex}
-                      className="w-7 h-7 rounded border-0 bg-transparent cursor-pointer"
-                      onChange={(e) => {
-                        const linear = hexToLinear(e.target.value)
-                        if (linear) updateLight(activeLight.id, { color: linear, kelvin: null })
-                      }}
-                    />
-                  </label>
+                  <ColorField
+                    key={activeLight.id}
+                    label="光色"
+                    layout="inline"
+                    value={activeColorHex}
+                    onChange={(hex) => {
+                      const linear = hexToLinear(hex)
+                      if (linear) updateLight(activeLight.id, { color: linear, kelvin: null })
+                    }}
+                  />
                   <Button
                     variant={lightTool === 'pick' ? 'filled' : 'tonal'}
                     size="sm"

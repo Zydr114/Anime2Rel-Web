@@ -14,6 +14,7 @@ import type { BrushTool } from '@/state/regions'
 import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
 import { Button } from '@/ui/Button'
+import { ColorField } from '@/ui/ColorField'
 import { SectionCard } from '@/ui/SectionCard'
 import { Segmented } from '@/ui/Segmented'
 import { SelectField } from '@/ui/SelectField'
@@ -422,15 +423,7 @@ function MaskEditor({ mask, index }: { mask: LocalMask; index: number }) {
         />
 
         <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
-          <label className="flex items-center justify-between text-[13px] cursor-pointer">
-            <span style={{ color: 'var(--on-surface-variant)' }}>局部叠色</span>
-            <input
-              type="color"
-              value={mask.adjust.color}
-              className="w-8 h-7 rounded border-0 bg-transparent cursor-pointer"
-              onChange={(e) => updateMaskPart(mask.id, 'adjust', { color: e.target.value })}
-            />
-          </label>
+          <ColorField label="局部叠色" value={mask.adjust.color} onChange={(hex) => updateMaskPart(mask.id, 'adjust', { color: hex })} />
           <SelectField
             label="叠色混合模式"
             value={mask.adjust.mode}

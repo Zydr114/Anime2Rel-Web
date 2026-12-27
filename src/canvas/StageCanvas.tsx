@@ -23,7 +23,7 @@ import { importFiles, pickFiles } from '@/app/importer'
 import { Engine } from '@/engine/Engine'
 import { focusPoint } from '@/focus/params'
 import { characterBox, characterGround, characterUV } from '@/fusion/placement'
-import { MAX_LIGHTS, newDirectionalLight, newPointLight } from '@/lighting/model'
+import { MAX_LIGHTS, newDirectionalLight, newPointLight, resolveActiveLight } from '@/lighting/model'
 import { computeBallPreview } from '@/lighting/preview'
 import { pickAlpha, pickColor, sampleDepth } from '@/lighting/sampling'
 import { planeHit } from '@/scene3d/drag'
@@ -501,7 +501,7 @@ export function StageCanvas() {
             }
           } else if (action === 'pick') {
             const pt = hit?.doc ?? skyPixel(app.doc.scene, doc.background, ray.dir)
-            const targetId = useLighting.getState().selectedId ?? app.doc.lighting.lights[0]?.id ?? null
+            const targetId = resolveActiveLight(app.doc.lighting.lights, useLighting.getState().selectedId)?.id
             const color = pt && targetId ? pickColor(doc.background.id, pt, doc.background) : null
             if (targetId && color) {
               app.updateLight(targetId, { color, kelvin: null })

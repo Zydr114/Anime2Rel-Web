@@ -16,6 +16,7 @@ import {
   newPointLight,
   newRimLight,
   newSpotLight,
+  resolveActiveLight,
 } from './model'
 import { getLightSpec, LIGHT_TYPE_LIST, lightInspectorFields } from './registry'
 
@@ -26,6 +27,15 @@ const rect = (x0: number, y0: number, x1: number, y1: number) => [
   { x: x1, y: y1 },
   { x: x0, y: y1 },
 ]
+
+it('光色面板与吸管在当前灯删除后都回退到第一盏灯', () => {
+  const first = newDirectionalLight()
+  const second = newDirectionalLight()
+  expect(resolveActiveLight([first, second], second.id)).toBe(second)
+  expect(resolveActiveLight([first], second.id)).toBe(first)
+  expect(resolveActiveLight([first], null)).toBe(first)
+  expect(resolveActiveLight([], second.id)).toBeNull()
+})
 
 describe('lampPosition', () => {
   it('puts the lamp beside the head, on the roomier side of the picture', () => {

@@ -38,6 +38,7 @@ import { getDepthResult, useDepth } from '@/state/depth'
 import { useApp } from '@/state/store'
 import { useUI, type GradeSubTab, type PostSubTab } from '@/state/ui'
 import { Button } from '@/ui/Button'
+import { ColorField } from '@/ui/ColorField'
 import { ColorWheel } from '@/ui/ColorWheel'
 import { CurveEditor } from '@/ui/CurveEditor'
 import { Disclosure } from '@/ui/Disclosure'
@@ -342,15 +343,7 @@ function LensPostTab() {
           onChange={handleToggleAutoFogColor}
         />
         {fog.color !== null && (
-          <label className="flex items-center justify-between text-[13px] cursor-pointer">
-            <span style={{ color: 'var(--on-surface-variant)' }}>自定义雾色</span>
-            <input
-              type="color"
-              value={fog.color}
-              className="w-8 h-7 rounded border-0 bg-transparent cursor-pointer"
-              onChange={(e) => patchAtmosphere('fog', { color: e.target.value })}
-            />
-          </label>
+          <ColorField label="自定义雾色" value={fog.color} onChange={(hex) => patchAtmosphere('fog', { color: hex })} />
         )}
         <Disclosure label="更多雾效参数">
           <SliderField
@@ -633,15 +626,7 @@ function LensPostTab() {
               format={(v) => `${Math.round(v * 100)}%`}
               onChange={(radius) => patchPostSection('halation', { radius })}
             />
-            <label className="flex items-center justify-between text-[13px] cursor-pointer">
-              <span style={{ color: 'var(--on-surface-variant)' }}>红晕颜色</span>
-              <input
-                type="color"
-                value={post.halation.color}
-                className="w-8 h-7 rounded border-0 bg-transparent cursor-pointer"
-                onChange={(e) => patchPostSection('halation', { color: e.target.value })}
-              />
-            </label>
+            <ColorField label="红晕颜色" value={post.halation.color} onChange={(hex) => patchPostSection('halation', { color: hex })} />
           </Disclosure>
         )}
 
@@ -1199,15 +1184,7 @@ function BlendLayerCard({ layer, index, count }: { layer: BlendLayer; index: num
       />
 
       {layer.kind === 'color' ? (
-        <label className="flex items-center justify-between text-[13px] cursor-pointer">
-          <span style={{ color: 'var(--on-surface-variant)' }}>叠加颜色</span>
-          <input
-            type="color"
-            value={layer.color}
-            className="w-8 h-7 rounded border-0 bg-transparent cursor-pointer"
-            onChange={(e) => updateBlendLayer(layer.id, { color: e.target.value })}
-          />
-        </label>
+        <ColorField label="叠加颜色" value={layer.color} onChange={(hex) => updateBlendLayer(layer.id, { color: hex })} />
       ) : (
         <div className="space-y-2">
           <div
@@ -1220,13 +1197,7 @@ function BlendLayerCard({ layer, index, count }: { layer: BlendLayer; index: num
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               {layer.gradient.map((c, k) => (
-                <input
-                  key={k}
-                  type="color"
-                  value={c}
-                  className="w-7 h-7 rounded border-0 bg-transparent cursor-pointer"
-                  onChange={(e) => setStop(k, e.target.value)}
-                />
+                <ColorField key={k} layout="swatch" label={`渐变色标 ${k + 1}`} value={c} onChange={(hex) => setStop(k, hex)} />
               ))}
             </div>
             {layer.gradient.length < MAX_GRADIENT_STOPS ? (

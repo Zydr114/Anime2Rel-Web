@@ -19,6 +19,7 @@ import { useFlares } from '@/state/flares'
 import { useApp } from '@/state/store'
 import { useUI } from '@/state/ui'
 import { Button } from '@/ui/Button'
+import { ColorField } from '@/ui/ColorField'
 import { Disclosure } from '@/ui/Disclosure'
 import { SectionCard } from '@/ui/SectionCard'
 import { SelectField } from '@/ui/SelectField'
@@ -455,15 +456,7 @@ function FlareElementEditor({ element }: { element: FlareElement }) {
         format={(v) => `${Math.round(v)}%`}
         onChange={(v) => update({ softness: v / 100 })}
       />
-      <label className="flex items-center justify-between text-[12.5px] cursor-pointer">
-        <span style={{ color: 'var(--on-surface-variant)' }}>元素颜色</span>
-        <input
-          type="color"
-          value={element.color}
-          className="w-8 h-7 rounded border-0 bg-transparent cursor-pointer"
-          onChange={(e) => update({ color: e.target.value })}
-        />
-      </label>
+      <ColorField label="元素颜色" value={element.color} onChange={(hex) => update({ color: hex })} />
 
       {element.type === 'ghost' && (
         <SelectField
