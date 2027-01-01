@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#141617">
+<title>光留下的痕迹 · Anime2Rel</title>
+<link rel="stylesheet" href="study.css">
+<script defer src="frames.js"></script>
+<script defer src="study.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg width="38" height="38" viewBox="0 0 40 40" fill="none" aria-hidden="true"><circle cx="20" cy="18" r="13.5" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 18a13.5 13.5 0 0 1 27 0Z" fill="currentColor"/><path d="M1 18h38M4 22h32M9 26h22M16 35h8" stroke="currentColor" stroke-width="1.5"/></svg>
+      <div>Anime2Rel<span>单图重光照研究</span></div>
+    </div>
+    <nav><a href="#evidence" id="resultsLink">实测结果</a><a href="README.md" target="_blank" rel="noopener">研发记录 ↗</a></nav>
+  </header>
+  <div class="title"><h1>光留下的痕迹</h1><span>09 SCENES　 /　 WEBGPU</span></div>
+  <div class="film" id="film" aria-label="选择场景"></div>
+  <section class="workspace" id="viewer">
+    <div class="display">
+      <div id="canvas">
+        <div class="layer" id="right"><img id="picB" alt="右图" draggable="false"></div>
+        <div class="layer" id="left"><img id="picA" alt="左图" draggable="false"></div>
+        <div id="bar" aria-hidden="true"><span>‹　›</span></div>
+        <div class="tags"><span id="labelA"></span><span id="labelB"></span></div>
+        <input id="split" type="range" min="0" max="100" value="36" step=".1" aria-label="拖动比较左右图，方向键微调">
+        <button id="minus" title="还原画面，或按 Esc" hidden>还原全图</button>
+        <output id="loadError" hidden>图片未载入，请保留完整的 frames 与 inputs 文件夹。</output>
+      </div>
+      <div class="tools">
+        <div class="switch" aria-label="显示范围"><button data-ratio="100">只看 A</button><button data-ratio="50">对半</button><button data-ratio="0">只看 B</button></div>
+        <span class="drag-tip">拖动分界线 · 双击局部放大</span>
+        <div class="zoom"><button id="enlarge">放大 2×</button><button id="screen">全屏</button></div>
+      </div>
+      <div class="picks">
+        <label>A<select id="a" aria-label="左侧阶段"></select></label>
+        <button id="swap" aria-label="交换左右阶段" title="交换左右">⇄</button>
+        <label>B<select id="b" aria-label="右侧阶段"></select></label>
+      </div>
+      <div class="sources"><a id="orig" target="_blank" rel="noopener">背景原图 ↗</a><a id="cutout" target="_blank" rel="noopener">透明立绘 ↗</a><a id="openA" target="_blank" rel="noopener">打开 A ↗</a><a id="openB" target="_blank" rel="noopener">打开 B ↗</a><a id="project" hidden>下载工程 ↓</a></div>
+    </div>
+    <aside>
+      <span class="over" id="sceneIndex"></span>
+      <h2 id="sceneTitle"></h2>
+      <p id="intro"></p>
+      <div class="pairs" id="pairs"></div>
+      <div class="note"><b>看哪里</b><p id="description" aria-live="polite"></p></div>
+      <p id="field"></p>
+    </aside>
+  </section>
+  <section id="evidence">
+    <div class="title"><h2>实拍检验</h2><span>32 PAIRS　 /　 AISTD</span></div>
+    <div class="columns">
+      <div>
+        <p>先固定算法，再打开未参与调参的 16 张实拍。以无影照片作参考，在影外对齐一次曝光，比较阴影内部和外部的亮度差。数值越低越好。</p>
+        <table>
+          <thead><tr><th>每图中位绝对误差的均值</th><th>旧版</th><th>本版</th></tr></thead>
+          <tbody>
+            <tr><td>留出组 · 影内</td><td>2.271 EV</td><td>0.899 EV</td></tr>
+            <tr><td>留出组 · 边界</td><td>0.691 EV</td><td>0.439 EV</td></tr>
+            <tr><td>留出组 · 影外</td><td>0.077 EV</td><td>0.103 EV</td></tr>
+            <tr><td>开发组 · 影内</td><td>2.158 EV</td><td>0.549 EV</td></tr>
+          </tbody>
+        </table>
+        <a href="metrics/paired.json" target="_blank" rel="noopener">查看逐图数据 ↗</a>
+      </div>
+      <div>
+        <h3>仍有六张难以分解</h3>
+        <p>留出组 10 张改善超过 0.1 EV，另 6 张没有可靠的明暗对。用 32 张无影参考图反测，有 2 张误认出日照，最重的一张整体暗了 2.07 EV。留出组影外平均偏暗 0.805 EV，颜色也有变化。这里不采用官方排行榜协议。</p>
+        <h3>如何读这本画册</h3>
+        <p>9 张写实背景和 6 张透明立绘由生图工具分别生成。所有效果与分解图均来自浏览器中的 Anime2Rel。画册帧是 WebP 预览，数值来自无损 PNG。左右下拉框可自由选阶段，旧版为 fb07475。空场对照保留相同焦距和对焦距离。</p>
+        <p>强光剪裁、不可见的遮挡物和不平整的水面，仍是单张照片无法确定的部分。</p>
+      </div>
+    </div>
+  </section>
+  <footer><span>Anime2Rel　 /　 本地渲染</span><a href="#viewer" id="back">回到画面 ↑</a></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Anime2Rel · 角色环境影响回归</title>
+<style>
+  :root { font: 15px/1.55 system-ui, sans-serif; color: #e9e6df; background: #191918; }
+  body { max-width: 1100px; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; } p { color: #c8c5bc; }
+  article { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); gap: 1rem; }
+  figure { margin: 0; } canvas { display: block; width: 100%; margin-top: .35rem; }
+  table { border-collapse: collapse; margin: 1em 0; font-variant-numeric: tabular-nums; }
+  th, td { padding: .25em .8em; text-align: left; border-bottom: 1px solid #444; }
+  tr[data-pass="false"] { color: #ffa495; }
+</style>
+<h1>Anime2Rel · 角色环境影响回归</h1>
+<p>用两块红蓝色板代替立绘，固定水平相机和灰色墙面、地面。所有画面只显示场景接收的影响。检查透视、路径遮挡、能量及分块一致性，无需模型和照片。</p>
+<p id="status">正在编译角色投影和间接光材质……</p>
+<table><thead><tr><th>验证项</th><th>实测</th><th>结果</th></tr></thead><tbody></tbody></table>
+<article></article>
+<script type="module" src="./influence-check.ts"></script>
+</html>

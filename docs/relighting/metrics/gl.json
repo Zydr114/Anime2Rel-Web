@@ -1,0 +1,122 @@
+{
+  "bridge/off.png": {
+    "max": 1,
+    "mae": 0.0003838009304470486,
+    "pixels_gt2": 0
+  },
+  "bridge/tilt15.png": {
+    "max": 9,
+    "mae": 0.0052551693386501735,
+    "pixels_gt2": 70
+  },
+  "bridge/sunset-char.png": {
+    "max": 7,
+    "mae": 0.009828143649631076,
+    "pixels_gt2": 228
+  },
+  "bridge/sunset-echo.png": {
+    "max": 7,
+    "mae": 0.0082145267062717,
+    "pixels_gt2": 215
+  },
+  "court/off.png": {
+    "max": 1,
+    "mae": 8.58306884765625e-05,
+    "pixels_gt2": 0
+  },
+  "court/tilt15.png": {
+    "max": 7,
+    "mae": 0.0008455912272135416,
+    "pixels_gt2": 19
+  },
+  "court/sunset-char.png": {
+    "max": 12,
+    "mae": 0.003941853841145833,
+    "pixels_gt2": 193
+  },
+  "court/sunset-echo.png": {
+    "max": 12,
+    "mae": 0.0026764339870876735,
+    "pixels_gt2": 192
+  },
+  "gallery/off.png": {
+    "max": 1,
+    "mae": 0.0002676645914713542,
+    "pixels_gt2": 0
+  },
+  "gallery/tilt15.png": {
+    "max": 6,
+    "mae": 0.013303120930989584,
+    "pixels_gt2": 49
+  },
+  "gallery/sunset-char.png": {
+    "max": 4,
+    "mae": 0.0045380062527126735,
+    "pixels_gt2": 5
+  },
+  "gallery/sunset-echo.png": {
+    "max": 2,
+    "mae": 0.002559026082356771,
+    "pixels_gt2": 0
+  },
+  "loft/off.png": {
+    "max": 1,
+    "mae": 9.981791178385417e-05,
+    "pixels_gt2": 0
+  },
+  "loft/tilt15.png": {
+    "max": 4,
+    "mae": 0.000900056627061632,
+    "pixels_gt2": 5
+  },
+  "loft/sunset-char.png": {
+    "max": 2,
+    "mae": 0.0018973880343967015,
+    "pixels_gt2": 0
+  },
+  "loft/sunset-echo.png": {
+    "max": 2,
+    "mae": 0.000881195068359375,
+    "pixels_gt2": 0
+  },
+  "rain/off.png": {
+    "max": 1,
+    "mae": 0.00038443671332465275,
+    "pixels_gt2": 0
+  },
+  "rain/tilt15.png": {
+    "max": 5,
+    "mae": 0.0006976657443576389,
+    "pixels_gt2": 13
+  },
+  "rain/sunset-char.png": {
+    "max": 3,
+    "mae": 0.011690987481011285,
+    "pixels_gt2": 37
+  },
+  "rain/sunset-echo.png": {
+    "max": 3,
+    "mae": 0.0047808753119574655,
+    "pixels_gt2": 3
+  },
+  "tennis/off.png": {
+    "max": 1,
+    "mae": 0.000209808349609375,
+    "pixels_gt2": 0
+  },
+  "tennis/tilt15.png": {
+    "max": 1,
+    "mae": 0.0003363291422526042,
+    "pixels_gt2": 0
+  },
+  "tennis/sunset-char.png": {
+    "max": 4,
+    "mae": 0.0041467878553602434,
+    "pixels_gt2": 11
+  },
+  "tennis/sunset-echo.png": {
+    "max": 1,
+    "mae": 0.00046518113878038194,
+    "pixels_gt2": 0
+  }
+}

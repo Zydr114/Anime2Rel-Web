@@ -1,0 +1,1610 @@
+{
+  "summary": {
+    "development": {
+      "count": 16,
+      "photo": {
+        "inside": 2.1553831100463867,
+        "outside": 0.0686899796128273,
+        "border": 0.6439759731292725,
+        "offset": 0.0038167652674019337,
+        "color_inside": 0.671832263469696,
+        "color_outside": 0.039166614413261414,
+        "median_inside": 1.8643980026245117
+      },
+      "old": {
+        "inside": 2.1583189964294434,
+        "outside": 0.06811795383691788,
+        "border": 0.6453191637992859,
+        "offset": -0.007245417218655348,
+        "color_inside": 0.6725888848304749,
+        "color_outside": 0.03832622617483139,
+        "median_inside": 1.8644572496414185,
+        "fields": 0
+      },
+      "new": {
+        "inside": 0.5494097471237183,
+        "outside": 0.07807661592960358,
+        "border": 0.2734500467777252,
+        "offset": -0.939365029335022,
+        "color_inside": 0.4709622859954834,
+        "color_outside": 0.2580706477165222,
+        "median_inside": 0.23649251461029053,
+        "fields": 13
+      },
+      "control": {
+        "inside": 0.00393536314368248,
+        "outside": 0.0023369230329990387,
+        "border": 0.0025358647108078003,
+        "offset": -0.02917781099677086,
+        "color_inside": 0.02636769413948059,
+        "color_outside": 0.02371969260275364,
+        "median_inside": 0.0,
+        "fields": 0
+      },
+      "improved_0.1": 13,
+      "worse_0.1": 1
+    },
+    "held_out": {
+      "count": 16,
+      "photo": {
+        "inside": 2.2711498737335205,
+        "outside": 0.07721584290266037,
+        "border": 0.6906518340110779,
+        "offset": 0.01122712716460228,
+        "color_inside": 0.5448005199432373,
+        "color_outside": 0.0354430116713047,
+        "median_inside": 2.413362503051758
+      },
+      "old": {
+        "inside": 2.271049976348877,
+        "outside": 0.07722016423940659,
+        "border": 0.6913597583770752,
+        "offset": -0.011462260037660599,
+        "color_inside": 0.5471370816230774,
+        "color_outside": 0.03823632746934891,
+        "median_inside": 2.413362503051758,
+        "fields": 0
+      },
+      "new": {
+        "inside": 0.8994982242584229,
+        "outside": 0.10308337211608887,
+        "border": 0.4393078088760376,
+        "offset": -0.8051809668540955,
+        "color_inside": 0.4261419177055359,
+        "color_outside": 0.2350916862487793,
+        "median_inside": 0.3418648838996887,
+        "fields": 10
+      },
+      "control": {
+        "inside": 0.013333640992641449,
+        "outside": 0.004150941967964172,
+        "border": 0.0933615192770958,
+        "offset": -0.2199239730834961,
+        "color_inside": 0.029759734869003296,
+        "color_outside": 0.031198667362332344,
+        "median_inside": 0.0,
+        "fields": 2
+      },
+      "improved_0.1": 10,
+      "worse_0.1": 0
+    },
+    "all": {
+      "count": 32,
+      "photo": {
+        "inside": 2.213266372680664,
+        "outside": 0.07295291125774384,
+        "border": 0.6673139333724976,
+        "offset": 0.007521945983171463,
+        "color_inside": 0.6083164215087891,
+        "color_outside": 0.03730481490492821,
+        "median_inside": 2.0297374725341797
+      },
+      "old": {
+        "inside": 2.21468448638916,
+        "outside": 0.07266905903816223,
+        "border": 0.6683394908905029,
+        "offset": -0.009353838860988617,
+        "color_inside": 0.6098629832267761,
+        "color_outside": 0.03828127682209015,
+        "median_inside": 2.0297374725341797,
+        "fields": 0
+      },
+      "new": {
+        "inside": 0.7244539260864258,
+        "outside": 0.09057999402284622,
+        "border": 0.3563789129257202,
+        "offset": -0.8722730278968811,
+        "color_inside": 0.44855213165283203,
+        "color_outside": 0.24658116698265076,
+        "median_inside": 0.28380534052848816,
+        "fields": 23
+      },
+      "control": {
+        "inside": 0.008634502068161964,
+        "outside": 0.0032439325004816055,
+        "border": 0.0479486919939518,
+        "offset": -0.12455089390277863,
+        "color_inside": 0.028063714504241943,
+        "color_outside": 0.02745917998254299,
+        "median_inside": 0.0,
+        "fields": 2
+      },
+      "improved_0.1": 23,
+      "worse_0.1": 1
+    }
+  },
+  "rows": [
+    {
+      "row": 0,
+      "split": "development",
+      "file": "100-1.png",
+      "shade_fraction": 0.29735677083333334,
+      "sha256": {
+        "image": "17d9b870865b929100626cd5b25883430e527120687dad1b6f915fa008a74827",
+        "mask": "7c63d6cc8d73dd727f1211c6374ade8aa732cce10c9d290c1e6ffbfc9914d9ab",
+        "target": "cb5fc8b20e2f8eea2033065d0655d2943e47fed10abd063549a367a294dcb5e6"
+      },
+      "photo": {
+        "inside": 2.977478504180908,
+        "outside": 0.05156639218330383,
+        "border": 0.8683266639709473,
+        "offset": 0.002063959836959839,
+        "color_inside": 0.36104702949523926,
+        "color_outside": 0.045677702873945236
+      },
+      "old": {
+        "inside": 2.977478504180908,
+        "outside": 0.05156639218330383,
+        "border": 0.8683266639709473,
+        "offset": 0.002063959836959839,
+        "color_inside": 0.36104702949523926,
+        "color_outside": 0.045677702873945236,
+        "field": false
+      },
+      "new": {
+        "inside": 0.24942004680633545,
+        "outside": 0.05967748165130615,
+        "border": 0.14075398445129395,
+        "offset": -1.3897629976272583,
+        "color_inside": 0.2608436346054077,
+        "color_outside": 0.27485817670822144,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 17,
+      "split": "held_out",
+      "file": "102-6.png",
+      "shade_fraction": 0.064501953125,
+      "sha256": {
+        "image": "992bb49e4fc8ea7bc36f7b25a60e69be0cb82909f9c505b7917f6b03cc33f885",
+        "mask": "023a64fe81006029caa6921dcbaa06ec61b4a13c6979326f8046bd955445684c",
+        "target": "6a60ff6299252dbbfd52c2c68e0b2ffa346f446b11ee7418985020d59a419c58"
+      },
+      "photo": {
+        "inside": 1.6439921855926514,
+        "outside": 0.06375002861022949,
+        "border": 0.41073089838027954,
+        "offset": 0.0,
+        "color_inside": 0.2767241597175598,
+        "color_outside": 0.02509203553199768
+      },
+      "old": {
+        "inside": 1.6439921855926514,
+        "outside": 0.06375002861022949,
+        "border": 0.41073089838027954,
+        "offset": 0.0,
+        "color_inside": 0.2767241597175598,
+        "color_outside": 0.02509203553199768,
+        "field": false
+      },
+      "new": {
+        "inside": 0.12478899955749512,
+        "outside": 0.07119691371917725,
+        "border": 0.16471099853515625,
+        "offset": -0.8218672275543213,
+        "color_inside": 0.24704748392105103,
+        "color_outside": 0.19600102305412292,
+        "field": true
+      },
+      "control": {
+        "inside": 0.00700068473815918,
+        "outside": 0.007123231887817383,
+        "border": 0.008561849594116211,
+        "offset": -1.4312787055969238,
+        "color_inside": 0.2825470268726349,
+        "color_outside": 0.2813684046268463,
+        "field": true
+      }
+    },
+    {
+      "row": 34,
+      "split": "development",
+      "file": "104-11.png",
+      "shade_fraction": 0.016012369791666668,
+      "sha256": {
+        "image": "3dc7e6e7eb55623bb68a3cbe5b10dfd4ea23b5af5e245e4561f85fcdb53015ea",
+        "mask": "cc64bf03d04a861501bf9affc281fa8f22e3742d0e4c4e7ee09fbdd8a23b20e4",
+        "target": "1bea4b030dd3aaf2ffc495726f49cb2d29f80403c9bc9ead967dcd484ee6dcb3"
+      },
+      "photo": {
+        "inside": 1.7598724365234375,
+        "outside": 0.061326026916503906,
+        "border": 0.8483496904373169,
+        "offset": 0.0,
+        "color_inside": 0.5183141827583313,
+        "color_outside": 0.04388055577874184
+      },
+      "old": {
+        "inside": 1.7598724365234375,
+        "outside": 0.061326026916503906,
+        "border": 0.8483496904373169,
+        "offset": 0.0,
+        "color_inside": 0.5183141827583313,
+        "color_outside": 0.04388055577874184,
+        "field": false
+      },
+      "new": {
+        "inside": 1.7598724365234375,
+        "outside": 0.061326026916503906,
+        "border": 0.8483496904373169,
+        "offset": 0.0,
+        "color_inside": 0.5183141827583313,
+        "color_outside": 0.04388055577874184,
+        "field": false
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 51,
+      "split": "held_out",
+      "file": "105-17.png",
+      "shade_fraction": 0.072646484375,
+      "sha256": {
+        "image": "fef6c751dc7e91062f074eac522be5c8ae1fd5483fbf25100093c211899ff114",
+        "mask": "7858d9667b9daede30367ed5142e12423128b3d713954fbcd981fbc4ff959cc1",
+        "target": "0bbedf1616476b8b986787f488e1f1fcf2e0b17cc32e2ffdee99413ef520ba66"
+      },
+      "photo": {
+        "inside": 3.347238540649414,
+        "outside": 0.05786693096160889,
+        "border": 0.8417676091194153,
+        "offset": 0.0,
+        "color_inside": 0.5682987570762634,
+        "color_outside": 0.0038568510208278894
+      },
+      "old": {
+        "inside": 3.347238540649414,
+        "outside": 0.05786693096160889,
+        "border": 0.8417676091194153,
+        "offset": 0.0,
+        "color_inside": 0.5682987570762634,
+        "color_outside": 0.0038568510208278894,
+        "field": false
+      },
+      "new": {
+        "inside": 3.347238540649414,
+        "outside": 0.05786693096160889,
+        "border": 0.8417676091194153,
+        "offset": 0.0,
+        "color_inside": 0.5682987570762634,
+        "color_outside": 0.0038568510208278894,
+        "field": false
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 68,
+      "split": "development",
+      "file": "106-3.png",
+      "shade_fraction": 0.09463216145833334,
+      "sha256": {
+        "image": "8d2b561ec2c6a1112b72747abd24e5c3f24fb150c04194ea6d95219fc4a2c34a",
+        "mask": "e4a18eb5301a87e12febea3f6c5ef1d656485e4c4b0589d6d3d34d3d185de7f0",
+        "target": "875cd1685972ac9b256d50c34ff73cbd014e95709de99d2df9b25a4502640e9c"
+      },
+      "photo": {
+        "inside": 2.129807472229004,
+        "outside": 0.04127061367034912,
+        "border": 0.7800120115280151,
+        "offset": 0.0033354759216308594,
+        "color_inside": 0.6096293330192566,
+        "color_outside": 0.03967559337615967
+      },
+      "old": {
+        "inside": 2.129807472229004,
+        "outside": 0.04127061367034912,
+        "border": 0.7800120115280151,
+        "offset": 0.0033354759216308594,
+        "color_inside": 0.6096293330192566,
+        "color_outside": 0.03967559337615967,
+        "field": false
+      },
+      "new": {
+        "inside": 0.13045799732208252,
+        "outside": 0.04097568988800049,
+        "border": 0.11989355087280273,
+        "offset": -1.0609277486801147,
+        "color_inside": 0.4002175033092499,
+        "color_outside": 0.3484345078468323,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 85,
+      "split": "held_out",
+      "file": "107-9.png",
+      "shade_fraction": 0.014576822916666666,
+      "sha256": {
+        "image": "00c986df49e5134fb85ff1712be1349d646f1b423e2364156e943309c4966f1f",
+        "mask": "70213d2fe8775b586b1392d1e1bd5273c257a8e440875634bc1e99788fabceec",
+        "target": "2d39654a24fd17ef9d12e9e261456910a5ee1557bf2f13e2155a2fc8a17de1ae"
+      },
+      "photo": {
+        "inside": 2.3694980144500732,
+        "outside": 0.04312455654144287,
+        "border": 1.13181734085083,
+        "offset": 0.0,
+        "color_inside": 0.46473637223243713,
+        "color_outside": 0.0005641491734422743
+      },
+      "old": {
+        "inside": 2.3694980144500732,
+        "outside": 0.04312455654144287,
+        "border": 1.13181734085083,
+        "offset": 0.0,
+        "color_inside": 0.46473637223243713,
+        "color_outside": 0.0005641491734422743,
+        "field": false
+      },
+      "new": {
+        "inside": 0.26914525032043457,
+        "outside": 0.14398550987243652,
+        "border": 0.259641170501709,
+        "offset": -1.048417091369629,
+        "color_inside": 0.31150105595588684,
+        "color_outside": 0.21734394133090973,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 102,
+      "split": "development",
+      "file": "108-8.png",
+      "shade_fraction": 0.23081705729166666,
+      "sha256": {
+        "image": "623e7818cfc721f06f382a40179a2c7f2e74498ca3cd2491b942ae7e3c9a5916",
+        "mask": "f97a45809a71119e097ddab77a554b0a73649b1fc49151dde0ec76a97595e5ce",
+        "target": "85ed3c6f769ae903305953449e90f186a54659333c4a718e7aec9bcf86070872"
+      },
+      "photo": {
+        "inside": 2.201786518096924,
+        "outside": 0.03790593147277832,
+        "border": 0.5962005853652954,
+        "offset": 0.0032080411911010742,
+        "color_inside": 0.5675017833709717,
+        "color_outside": 0.03967559337615967
+      },
+      "old": {
+        "inside": 2.201786518096924,
+        "outside": 0.03790593147277832,
+        "border": 0.5962005853652954,
+        "offset": 0.0032080411911010742,
+        "color_inside": 0.5675017833709717,
+        "color_outside": 0.03967559337615967,
+        "field": false
+      },
+      "new": {
+        "inside": 0.2731952667236328,
+        "outside": 0.04537642002105713,
+        "border": 0.10744917392730713,
+        "offset": -1.0357582569122314,
+        "color_inside": 0.3812164068222046,
+        "color_outside": 0.29925015568733215,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 119,
+      "split": "held_out",
+      "file": "110-3.png",
+      "shade_fraction": 0.12458984375,
+      "sha256": {
+        "image": "44cf39df164d29f5c7c37fa1a8e6c936bb1e61ff4248ac9b307d8373600a420e",
+        "mask": "cf906661591962afa3e35b7c90643bbb4f571e9d9938d75feadc42ca62c26ec3",
+        "target": "57790437b03aecb0a9bf1eef381b865dba5a85688a7996ca9339f9d6354f07d8"
+      },
+      "photo": {
+        "inside": 2.5014138221740723,
+        "outside": 0.042308807373046875,
+        "border": 0.6910961866378784,
+        "offset": 0.0017015933990478516,
+        "color_inside": 0.6078880429267883,
+        "color_outside": 0.0
+      },
+      "old": {
+        "inside": 2.5014138221740723,
+        "outside": 0.042308807373046875,
+        "border": 0.6910961866378784,
+        "offset": 0.0017015933990478516,
+        "color_inside": 0.6078880429267883,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "new": {
+        "inside": 0.23127740621566772,
+        "outside": 0.04203915596008301,
+        "border": 0.1424483060836792,
+        "offset": -1.1614372730255127,
+        "color_inside": 0.3761846125125885,
+        "color_outside": 0.33779361844062805,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 136,
+      "split": "development",
+      "file": "111-8.png",
+      "shade_fraction": 0.04913411458333333,
+      "sha256": {
+        "image": "7c7b2181fe8d7919ac104ece9f3d1fbd498724f5f84bccffe2312cee242c5834",
+        "mask": "ea4252ef91cd8393082b3a2282e5d8830654d7625f9a5b16009735c7c2ac2cfa",
+        "target": "400430e8697381bb9e60eb42a3e23eae4cbd63712beedece1d7797180eba411c"
+      },
+      "photo": {
+        "inside": 1.4576947689056396,
+        "outside": 0.07205057144165039,
+        "border": 0.3939354419708252,
+        "offset": 0.0,
+        "color_inside": 0.4830189347267151,
+        "color_outside": 0.0
+      },
+      "old": {
+        "inside": 1.4576947689056396,
+        "outside": 0.07205057144165039,
+        "border": 0.3939354419708252,
+        "offset": 0.0,
+        "color_inside": 0.4830189347267151,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "new": {
+        "inside": 0.10043525695800781,
+        "outside": 0.07490658760070801,
+        "border": 0.11887943744659424,
+        "offset": -0.7970528602600098,
+        "color_inside": 0.3700544238090515,
+        "color_outside": 0.2546135187149048,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 153,
+      "split": "held_out",
+      "file": "113-2.png",
+      "shade_fraction": 0.16763671875,
+      "sha256": {
+        "image": "4d623c34f8ed0393453045e9c09d19c33ba3372d9caeda02c68733113868087a",
+        "mask": "b59a7598cdb9179d998d69c16b254072c100a72376fb6a12716a8adfbbc96cbf",
+        "target": "7ace77e01d8ace12ee464a30aa8d2203057fe48a1fe11512381845b9808e6036"
+      },
+      "photo": {
+        "inside": 1.6222374439239502,
+        "outside": 0.05400681495666504,
+        "border": 0.4711794853210449,
+        "offset": 0.0,
+        "color_inside": 0.339714914560318,
+        "color_outside": 0.002781033981591463
+      },
+      "old": {
+        "inside": 1.6222374439239502,
+        "outside": 0.05400681495666504,
+        "border": 0.4711794853210449,
+        "offset": 0.0,
+        "color_inside": 0.339714914560318,
+        "color_outside": 0.002781033981591463,
+        "field": false
+      },
+      "new": {
+        "inside": 0.3578110933303833,
+        "outside": 0.079947829246521,
+        "border": 0.2776954174041748,
+        "offset": -0.8100314140319824,
+        "color_inside": 0.26001912355422974,
+        "color_outside": 0.24737657606601715,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 170,
+      "split": "development",
+      "file": "114-9.png",
+      "shade_fraction": 0.16415364583333333,
+      "sha256": {
+        "image": "464ef6107803e49a96b0cf5ed59f275f9b67fe2425d4bad841f278054bf85c57",
+        "mask": "7b05601123e58db099ec6ff9e954b6623afd874ce0ce289b3f30af7df1cb933f",
+        "target": "c2fc97aea50792d96dde415eb8a663845bf3e1495ec93f8790863e2c62e109fe"
+      },
+      "photo": {
+        "inside": 1.6732823848724365,
+        "outside": 0.07368850708007812,
+        "border": 0.39566218852996826,
+        "offset": 0.019152164459228516,
+        "color_inside": 0.2300078421831131,
+        "color_outside": 0.05402445048093796
+      },
+      "old": {
+        "inside": 1.7061246633529663,
+        "outside": 0.06480205059051514,
+        "border": 0.41934919357299805,
+        "offset": -0.0475383996963501,
+        "color_inside": 0.18872180581092834,
+        "color_outside": 0.06277256458997726,
+        "field": false
+      },
+      "new": {
+        "inside": 0.2235649824142456,
+        "outside": 0.16611063480377197,
+        "border": 0.18296360969543457,
+        "offset": -0.9169315099716187,
+        "color_inside": 0.16989775002002716,
+        "color_outside": 0.12433930486440659,
+        "field": true
+      },
+      "control": {
+        "inside": 0.005760908126831055,
+        "outside": 0.013573765754699707,
+        "border": 0.005658149719238281,
+        "offset": -0.05751299858093262,
+        "color_inside": 0.023531436920166016,
+        "color_outside": 0.02221474051475525,
+        "field": false
+      }
+    },
+    {
+      "row": 187,
+      "split": "held_out",
+      "file": "116-7.png",
+      "shade_fraction": 0.078046875,
+      "sha256": {
+        "image": "c03f9522e05d6b96031feba481c0362558839af04434de8affc46be5a5784cb7",
+        "mask": "d09d03a88a05331fd9271427d6cc787cd9629c894381ddb391c84215c16f83ba",
+        "target": "70ff45664f24506e2acb9dac80979f80091396740cca5e55018c5affa6193170"
+      },
+      "photo": {
+        "inside": 2.4572272300720215,
+        "outside": 0.24799108505249023,
+        "border": 0.7685544490814209,
+        "offset": 0.04088783264160156,
+        "color_inside": 0.7104682326316833,
+        "color_outside": 0.18339133262634277
+      },
+      "old": {
+        "inside": 2.4572272300720215,
+        "outside": 0.24799108505249023,
+        "border": 0.7685544490814209,
+        "offset": 0.04088783264160156,
+        "color_inside": 0.7104682326316833,
+        "color_outside": 0.18339133262634277,
+        "field": false
+      },
+      "new": {
+        "inside": 2.4572272300720215,
+        "outside": 0.24799108505249023,
+        "border": 0.7685544490814209,
+        "offset": 0.04088783264160156,
+        "color_inside": 0.7104682326316833,
+        "color_outside": 0.18339133262634277,
+        "field": false
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 204,
+      "split": "development",
+      "file": "117-6.png",
+      "shade_fraction": 0.113671875,
+      "sha256": {
+        "image": "60053e4b69173669fdb91d4e1f7444bf4f61c41838ad4b7cd76fa7f863910027",
+        "mask": "66638494f77fb852a72f690c2e654b5cccea85d10bf591722dbb2ed0307391cd",
+        "target": "4ca9c5ba2ef248be2d5cd2e23250cfd3bfdfab07af9a9c50285a9129470f7c91"
+      },
+      "photo": {
+        "inside": 1.9296674728393555,
+        "outside": 0.06654322147369385,
+        "border": 0.6174064874649048,
+        "offset": 0.0,
+        "color_inside": 0.5628426671028137,
+        "color_outside": 0.0
+      },
+      "old": {
+        "inside": 1.9296674728393555,
+        "outside": 0.06654322147369385,
+        "border": 0.6174064874649048,
+        "offset": 0.0,
+        "color_inside": 0.5628426671028137,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "new": {
+        "inside": 0.1826932430267334,
+        "outside": 0.06748497486114502,
+        "border": 0.1254711151123047,
+        "offset": -1.087562084197998,
+        "color_inside": 0.3560141921043396,
+        "color_outside": 0.315347820520401,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 221,
+      "split": "held_out",
+      "file": "118-8.png",
+      "shade_fraction": 0.052893880208333334,
+      "sha256": {
+        "image": "96654b297ca29412b711b1e1fecad8babd8fe50c4267e23c44300e260a75b610",
+        "mask": "505da1e257f7c23398f7aa347021bb76149d4f472824a6699bd58ba51258094a",
+        "target": "64e7c2d87411cccac4543fcb9ac537920eee3a9e60de02c693d11f401f26e43e"
+      },
+      "photo": {
+        "inside": 1.6816538572311401,
+        "outside": 0.10710859298706055,
+        "border": 0.4083218574523926,
+        "offset": 0.0038595199584960938,
+        "color_inside": 0.1777859777212143,
+        "color_outside": 0.0
+      },
+      "old": {
+        "inside": 1.6962145566940308,
+        "outside": 0.1079186201095581,
+        "border": 0.421970009803772,
+        "offset": 0.01842021942138672,
+        "color_inside": 0.1777859777212143,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "new": {
+        "inside": 1.6962145566940308,
+        "outside": 0.1079186201095581,
+        "border": 0.421970009803772,
+        "offset": 0.01842021942138672,
+        "color_inside": 0.1777859777212143,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.02110421657562256,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 238,
+      "split": "development",
+      "file": "120-10.png",
+      "shade_fraction": 0.20349609375,
+      "sha256": {
+        "image": "a299d7fa1b741aa3e8243b65fcea499be919f708db5bd9e52a5af1a2f496efb1",
+        "mask": "f175bf7c7891f4368becb04702415623d7356593b461a54be5321403844be411",
+        "target": "68bea711c08276ec322068bf559429639e94d2c7c38cf6c0bcbb43d6ef608290"
+      },
+      "photo": {
+        "inside": 1.6118382215499878,
+        "outside": 0.11025776714086533,
+        "border": 0.5974094867706299,
+        "offset": -0.0266357883810997,
+        "color_inside": 0.4330701231956482,
+        "color_outside": 0.04455955699086189
+      },
+      "old": {
+        "inside": 1.6118382215499878,
+        "outside": 0.11025776714086533,
+        "border": 0.5974094867706299,
+        "offset": -0.0266357883810997,
+        "color_inside": 0.4330701231956482,
+        "color_outside": 0.04455955699086189,
+        "field": false
+      },
+      "new": {
+        "inside": 0.2662203311920166,
+        "outside": 0.12472063302993774,
+        "border": 0.22945737838745117,
+        "offset": -0.7266114950180054,
+        "color_inside": 0.3174231946468353,
+        "color_outside": 0.24723777174949646,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 255,
+      "split": "held_out",
+      "file": "121-10.png",
+      "shade_fraction": 0.03215169270833333,
+      "sha256": {
+        "image": "484c490e243c96721b2c1ffb1b82f848ae52a34c03919bc648caa6f776b7fa28",
+        "mask": "b51acfa5d81cde8bcbd6869ad229c0f99c09fd947706f61a6adc2be264a8fa76",
+        "target": "a87cdd19bc3bb8c6299ac1ad7c946ffbbfcbcd7524a05dcbfd60ebf749f5f513"
+      },
+      "photo": {
+        "inside": 1.464040994644165,
+        "outside": 0.11007976531982422,
+        "border": 0.796439528465271,
+        "offset": 0.07649803161621094,
+        "color_inside": 0.44093143939971924,
+        "color_outside": 0.19475041329860687
+      },
+      "old": {
+        "inside": 1.4638047218322754,
+        "outside": 0.11011242866516113,
+        "border": 0.7987815737724304,
+        "offset": 0.059667110443115234,
+        "color_inside": 0.44600653648376465,
+        "color_outside": 0.1930549591779709,
+        "field": false
+      },
+      "new": {
+        "inside": 1.4657423496246338,
+        "outside": 0.10601979494094849,
+        "border": 0.8116441369056702,
+        "offset": 0.061283767223358154,
+        "color_inside": 0.5264541506767273,
+        "color_outside": 0.20697525143623352,
+        "field": false
+      },
+      "control": {
+        "inside": 0.03308546543121338,
+        "outside": 0.015645384788513184,
+        "border": 0.019683003425598145,
+        "offset": -0.014888167381286621,
+        "color_inside": 0.1041635051369667,
+        "color_outside": 0.11455091089010239,
+        "field": false
+      }
+    },
+    {
+      "row": 272,
+      "split": "development",
+      "file": "122-11.png",
+      "shade_fraction": 0.34618489583333334,
+      "sha256": {
+        "image": "ccb598b95f17b0adc23a94885d060a8cce4bff78c1a471824b8534bf5e19e275",
+        "mask": "e7bd4fc328803dc2a93b9b5ef07cac8e9a3e3e57c227e764a6256b3786036fe1",
+        "target": "476fefed43d2fe520d0e425011d28b689571bfbe03b8ed948e52774047fdaa2e"
+      },
+      "photo": {
+        "inside": 1.799128532409668,
+        "outside": 0.08060061931610107,
+        "border": 0.749778151512146,
+        "offset": 0.010820508003234863,
+        "color_inside": 0.38088053464889526,
+        "color_outside": 0.039259154349565506
+      },
+      "old": {
+        "inside": 1.7992470264434814,
+        "outside": 0.08044898509979248,
+        "border": 0.749896764755249,
+        "offset": 0.01093912124633789,
+        "color_inside": 0.38088053464889526,
+        "color_outside": 0.039247650653123856,
+        "field": false
+      },
+      "new": {
+        "inside": 0.20748436450958252,
+        "outside": 0.08004105091094971,
+        "border": 0.14855408668518066,
+        "offset": -0.8528357744216919,
+        "color_inside": 0.29034894704818726,
+        "color_outside": 0.24929696321487427,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 289,
+      "split": "held_out",
+      "file": "123-13.png",
+      "shade_fraction": 0.11640950520833333,
+      "sha256": {
+        "image": "1457dbbb35b86856a069c03c18d2030f25cd0f9a830fd1054dd786e7dd085008",
+        "mask": "9f3d0abc2da5bb870369202ea0272daed6a3977e533ecaebeeff66923d288d13",
+        "target": "9d1b2458b3484aa4355f4bc4f0042c768e218cd6b0ac43c1b3fc7aa654fc4e87"
+      },
+      "photo": {
+        "inside": 1.1712933778762817,
+        "outside": 0.04795706272125244,
+        "border": 0.7664192914962769,
+        "offset": 0.01740741729736328,
+        "color_inside": 0.28741300106048584,
+        "color_outside": 0.038350995630025864
+      },
+      "old": {
+        "inside": 1.1712933778762817,
+        "outside": 0.04795706272125244,
+        "border": 0.7664192914962769,
+        "offset": 0.01740741729736328,
+        "color_inside": 0.28741300106048584,
+        "color_outside": 0.038350995630025864,
+        "field": false
+      },
+      "new": {
+        "inside": 1.1712933778762817,
+        "outside": 0.04795706272125244,
+        "border": 0.7664192914962769,
+        "offset": 0.01740741729736328,
+        "color_inside": 0.28741300106048584,
+        "color_outside": 0.038350995630025864,
+        "field": false
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 306,
+      "split": "development",
+      "file": "124-12.png",
+      "shade_fraction": 0.0320703125,
+      "sha256": {
+        "image": "044fbd0c0072a440cf44edf004647106d896a56338de482a393629d772cb1557",
+        "mask": "67186fd34e302d8395e209cbc4ea5e46f5b8ad844894a12949a0203f421233ae",
+        "target": "7a4c3e7f5bed27de7bf7333eaa0a783d482f4727370e2ede4476ddea6cd15a36"
+      },
+      "photo": {
+        "inside": 1.6952078342437744,
+        "outside": 0.0821770429611206,
+        "border": 0.516688346862793,
+        "offset": 0.0,
+        "color_inside": 0.48677146434783936,
+        "color_outside": 0.0
+      },
+      "old": {
+        "inside": 1.6952078342437744,
+        "outside": 0.0821770429611206,
+        "border": 0.516688346862793,
+        "offset": 0.0,
+        "color_inside": 0.48677146434783936,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "new": {
+        "inside": 0.14980828762054443,
+        "outside": 0.08339476585388184,
+        "border": 0.1585877537727356,
+        "offset": -0.8282138109207153,
+        "color_inside": 0.35227489471435547,
+        "color_outside": 0.20869766175746918,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 323,
+      "split": "held_out",
+      "file": "125-14.png",
+      "shade_fraction": 0.01748046875,
+      "sha256": {
+        "image": "70dac494c96495c71905f8685e807c72dee5a1cf91392a96549b11b015a54c0e",
+        "mask": "ab2659d81bd012e42aabcd246da924eb5048bfcdd3e7127311885609ed0c2b06",
+        "target": "b11d3defc86313c34537ce042f3ffa788126e99209610f045afafb7b0be391cb"
+      },
+      "photo": {
+        "inside": 1.2882624864578247,
+        "outside": 0.08585894107818604,
+        "border": 0.4862864017486572,
+        "offset": 0.0,
+        "color_inside": 0.4217618405818939,
+        "color_outside": 0.009133470244705677
+      },
+      "old": {
+        "inside": 1.2882624864578247,
+        "outside": 0.08585894107818604,
+        "border": 0.4862864017486572,
+        "offset": 0.0,
+        "color_inside": 0.4217618405818939,
+        "color_outside": 0.009133470244705677,
+        "field": false
+      },
+      "new": {
+        "inside": 0.32591867446899414,
+        "outside": 0.21046018600463867,
+        "border": 0.28671586513519287,
+        "offset": -0.6400972604751587,
+        "color_inside": 0.2567620873451233,
+        "color_outside": 0.16980503499507904,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 340,
+      "split": "development",
+      "file": "126-8.png",
+      "shade_fraction": 0.19307942708333334,
+      "sha256": {
+        "image": "80a3822a90f2aefa58e7cdb417387bdc8eaf7cf96a84d6d39a099aeb323d10a4",
+        "mask": "4905d3bcde86a16784698d3016aa2d161c891fd06ffe007a230ff432928c118e",
+        "target": "d963c0033e54950ad4c37bb0379b6395692851886a7f135bc315f5dbfbbe299d"
+      },
+      "photo": {
+        "inside": 2.145866632461548,
+        "outside": 0.06382977962493896,
+        "border": 0.5355644226074219,
+        "offset": 0.021233081817626953,
+        "color_inside": 0.44723889231681824,
+        "color_outside": 0.03550554811954498
+      },
+      "old": {
+        "inside": 2.145866632461548,
+        "outside": 0.06382977962493896,
+        "border": 0.5355644226074219,
+        "offset": 0.021233081817626953,
+        "color_inside": 0.44723889231681824,
+        "color_outside": 0.03550554811954498,
+        "field": false
+      },
+      "new": {
+        "inside": 0.11983275413513184,
+        "outside": 0.06873106956481934,
+        "border": 0.19425928592681885,
+        "offset": -1.15413236618042,
+        "color_inside": 0.306437611579895,
+        "color_outside": 0.26296499371528625,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 357,
+      "split": "held_out",
+      "file": "128-16.png",
+      "shade_fraction": 0.08991861979166667,
+      "sha256": {
+        "image": "da480849f6cd58d7f2e662c50c7f578d1b501c341b4fc8d7e7fe78da4ee742ed",
+        "mask": "c60f5166f729ffda793c04032bf6fc01b09b99598dd5e61cd524b8f3cc12095e",
+        "target": "36e19bacdfff090aa71de116af2fae30124f3c52ce1a710ef342859432de964f"
+      },
+      "photo": {
+        "inside": 3.249549150466919,
+        "outside": 0.050284624099731445,
+        "border": 0.6152158975601196,
+        "offset": 0.0,
+        "color_inside": 0.9442169666290283,
+        "color_outside": 0.0
+      },
+      "old": {
+        "inside": 3.249549150466919,
+        "outside": 0.050284624099731445,
+        "border": 0.6152158975601196,
+        "offset": 0.0,
+        "color_inside": 0.9442169666290283,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "new": {
+        "inside": 0.29857730865478516,
+        "outside": 0.05256164073944092,
+        "border": 0.24510371685028076,
+        "offset": -1.754793643951416,
+        "color_inside": 0.572467029094696,
+        "color_outside": 0.4792313873767853,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 374,
+      "split": "development",
+      "file": "129-4.png",
+      "shade_fraction": 0.11750325520833334,
+      "sha256": {
+        "image": "23636aa7c1cdbcd0bbde11d76c75a4853f6d4eb28860c4d108b3c896857f02d6",
+        "mask": "3dafbde569caac818e6882c7f1be3172a07053797486941fc179d18f7d04f4e8",
+        "target": "d87b4e95e28a917c8af6d4793fe6e88730909b873da500a3f2ddd5f5a4a73d99"
+      },
+      "photo": {
+        "inside": 1.7171170711517334,
+        "outside": 0.024338483810424805,
+        "border": 0.9324133396148682,
+        "offset": 0.013600826263427734,
+        "color_inside": 1.3664332628250122,
+        "color_outside": 0.10873205959796906
+      },
+      "old": {
+        "inside": 1.730928659439087,
+        "outside": 0.025015592575073242,
+        "border": 0.9299541711807251,
+        "offset": -0.09683454036712646,
+        "color_inside": 1.4198248386383057,
+        "color_outside": 0.086569644510746,
+        "field": false
+      },
+      "new": {
+        "inside": 1.842179298400879,
+        "outside": 0.037213683128356934,
+        "border": 0.8925998210906982,
+        "offset": -0.35154199600219727,
+        "color_inside": 1.537709355354309,
+        "color_outside": 0.2835201323032379,
+        "field": false
+      },
+      "control": {
+        "inside": 0.05720490217208862,
+        "outside": 0.023817002773284912,
+        "border": 0.03491568565368652,
+        "offset": -0.4093319773674011,
+        "color_inside": 0.39835166931152344,
+        "color_outside": 0.357300341129303,
+        "field": false
+      }
+    },
+    {
+      "row": 391,
+      "split": "held_out",
+      "file": "130-4.png",
+      "shade_fraction": 0.26271484375,
+      "sha256": {
+        "image": "b1e46f545afdf46ef4533ce8b92c3ade434fed60da377ef72aa9c9398e37ab6d",
+        "mask": "8a5024b89d17d781e9ab74b2de2fd0afe5ebe169a152b68294ad4284aef88087",
+        "target": "49070fe51fa93f19a13a7b06b83c39291770191beaebae647cad02d2c4e4ec98"
+      },
+      "photo": {
+        "inside": 3.1755380630493164,
+        "outside": 0.05480992794036865,
+        "border": 1.2246363162994385,
+        "offset": 0.017083287239074707,
+        "color_inside": 0.8049019575119019,
+        "color_outside": 0.020434953272342682
+      },
+      "old": {
+        "inside": 3.159615993499756,
+        "outside": 0.05403637886047363,
+        "border": 1.2199727296829224,
+        "offset": -0.34367668628692627,
+        "color_inside": 0.837212324142456,
+        "color_outside": 0.06682347506284714,
+        "field": false
+      },
+      "new": {
+        "inside": 1.290413498878479,
+        "outside": 0.2085202932357788,
+        "border": 1.2258152961730957,
+        "offset": -1.6872763633728027,
+        "color_inside": 0.8655750751495361,
+        "color_outside": 0.29165399074554443,
+        "field": true
+      },
+      "control": {
+        "inside": 0.17325210571289062,
+        "outside": 0.022542238235473633,
+        "border": 1.4655394554138184,
+        "offset": -2.0726165771484375,
+        "color_inside": 0.08944522589445114,
+        "color_outside": 0.1032593622803688,
+        "field": true
+      }
+    },
+    {
+      "row": 408,
+      "split": "development",
+      "file": "131-4.png",
+      "shade_fraction": 0.10486002604166667,
+      "sha256": {
+        "image": "4feadc5679e096b2217599311d4a8c95ceac2dd3fa4b987dfdff9746dc086380",
+        "mask": "d7f04e893ad0731cdfac831a011f585a8cf6d003ffb6e1795e6aa91103478af3",
+        "target": "32ddaafa107d514166d23b3fb15f5a70f48b8d32502b7a65b4c5d7db6171b738"
+      },
+      "photo": {
+        "inside": 3.580718994140625,
+        "outside": 0.12702453136444092,
+        "border": 0.6837170124053955,
+        "offset": 0.0,
+        "color_inside": 1.0319539308547974,
+        "color_outside": 0.0
+      },
+      "old": {
+        "inside": 3.580718994140625,
+        "outside": 0.12625598907470703,
+        "border": 0.6837170124053955,
+        "offset": 0.0,
+        "color_inside": 1.0319539308547974,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "new": {
+        "inside": 0.31675493717193604,
+        "outside": 0.12542325258255005,
+        "border": 0.2420516014099121,
+        "offset": -1.78711998462677,
+        "color_inside": 0.6043687462806702,
+        "color_outside": 0.4968569576740265,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 425,
+      "split": "held_out",
+      "file": "132-9.png",
+      "shade_fraction": 0.11529296875,
+      "sha256": {
+        "image": "54d6387e68d48a209b65e5ab2b2f066132fae32f2cd8f083ce65843a4abf24b6",
+        "mask": "018b94222f1b4068a1016c74af21735040ac52f7bcf8eadb58f87bd25b14b52a",
+        "target": "5ed1cd31131e957b0f8d66a206ec5fe91b6918d78de4edceb6a91b2a375b923b"
+      },
+      "photo": {
+        "inside": 3.16227388381958,
+        "outside": 0.08990657329559326,
+        "border": 0.9045049548149109,
+        "offset": 0.01634007692337036,
+        "color_inside": 1.0360033512115479,
+        "color_outside": 0.0
+      },
+      "old": {
+        "inside": 3.16227388381958,
+        "outside": 0.08990657329559326,
+        "border": 0.9045049548149109,
+        "offset": 0.01634007692337036,
+        "color_inside": 1.0360033512115479,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "new": {
+        "inside": 0.2944154143333435,
+        "outside": 0.09075772762298584,
+        "border": 0.24957048892974854,
+        "offset": -1.7226992845535278,
+        "color_inside": 0.5760287642478943,
+        "color_outside": 0.5023372173309326,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 442,
+      "split": "development",
+      "file": "133-24.png",
+      "shade_fraction": 0.06455729166666667,
+      "sha256": {
+        "image": "cf7acaa7da4de045d5aba991c5e50cdced0ac4c3706aeb267a554b8e710ab583",
+        "mask": "e20efc40212fe414e41babe16bc2523fb429f7e252e320c95401a0d1678ff644",
+        "target": "08a7e94b8af70ad297e72ae333563fa8df5391e301c55787844f502beeed75a0"
+      },
+      "photo": {
+        "inside": 3.675206184387207,
+        "outside": 0.027529120445251465,
+        "border": 0.45512115955352783,
+        "offset": 0.0,
+        "color_inside": 2.028503656387329,
+        "color_outside": 0.0
+      },
+      "old": {
+        "inside": 3.675206184387207,
+        "outside": 0.027529120445251465,
+        "border": 0.45512115955352783,
+        "offset": 0.0,
+        "color_inside": 2.028503656387329,
+        "color_outside": 0.0,
+        "field": false
+      },
+      "new": {
+        "inside": 0.13454663753509521,
+        "outside": 0.02630138397216797,
+        "border": 0.1002967357635498,
+        "offset": -1.7245635986328125,
+        "color_inside": 0.4838084578514099,
+        "color_outside": 0.29456859827041626,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 459,
+      "split": "held_out",
+      "file": "134-17.png",
+      "shade_fraction": 0.06597981770833333,
+      "sha256": {
+        "image": "00ba39a6ec7b94137fabc3ccb4146f87d6f0b154888d0398d2384ed0ea9c89cb",
+        "mask": "f17ba6019805762f6f1be538c38a4f3c03a03c8ffe40ed869b507ffa1616eac9",
+        "target": "d23281db9e5f0820a41016ec2f2e9f179b21faf076d5754f2464ab57cd335641"
+      },
+      "photo": {
+        "inside": 3.977083206176758,
+        "outside": 0.04233729839324951,
+        "border": 0.883565366268158,
+        "offset": 0.0,
+        "color_inside": 0.8829527497291565,
+        "color_outside": 0.0065261125564575195
+      },
+      "old": {
+        "inside": 3.977083206176758,
+        "outside": 0.04233729839324951,
+        "border": 0.883565366268158,
+        "offset": 0.0,
+        "color_inside": 0.8829527497291565,
+        "color_outside": 0.0065261125564575195,
+        "field": false
+      },
+      "new": {
+        "inside": 0.22432160377502441,
+        "outside": 0.04451251029968262,
+        "border": 0.14003825187683105,
+        "offset": -2.0489723682403564,
+        "color_inside": 0.5772027969360352,
+        "color_outside": 0.45987415313720703,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 476,
+      "split": "development",
+      "file": "91-13.png",
+      "shade_fraction": 0.041975911458333334,
+      "sha256": {
+        "image": "bebf368712d153e8a8634087468ba738054b3335edafa4befef8a83938e5eb95",
+        "mask": "bb7ef161b8f4796426dabda3858f2657815ad9dae15a498a5544e1e3332496cc",
+        "target": "65a07e154bfa1892d87b649c68d6a44337a10ed341dfc8b2754cd42d840e574f"
+      },
+      "photo": {
+        "inside": 2.7171599864959717,
+        "outside": 0.14385461807250977,
+        "border": 0.9413832426071167,
+        "offset": 0.0,
+        "color_inside": 0.6755613684654236,
+        "color_outside": 0.05662711709737778
+      },
+      "old": {
+        "inside": 2.7171599864959717,
+        "outside": 0.14385461807250977,
+        "border": 0.9413832426071167,
+        "offset": 0.0,
+        "color_inside": 0.6755613684654236,
+        "color_outside": 0.05662711709737778,
+        "field": false
+      },
+      "new": {
+        "inside": 1.419588327407837,
+        "outside": 0.15248852968215942,
+        "border": 0.37384164333343506,
+        "offset": -1.3311283588409424,
+        "color_inside": 0.6199263334274292,
+        "color_outside": 0.3062348961830139,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 493,
+      "split": "held_out",
+      "file": "94-1.png",
+      "shade_fraction": 0.04010416666666667,
+      "sha256": {
+        "image": "a7a3359030bbb91743ba346da6937cc37b65968c5f4cc80174373552415347ab",
+        "mask": "1d75929a2edfef1caa8e5f87d790bd194d5b4e4e64f978a94c87176956c96acd",
+        "target": "7be6ab27bf4d29a591539315c9c4391accf0ff67358837903c751da520a8c986"
+      },
+      "photo": {
+        "inside": 0.6967220902442932,
+        "outside": 0.062325477600097656,
+        "border": 0.279487669467926,
+        "offset": 0.0,
+        "color_inside": 0.13107328116893768,
+        "color_outside": 0.08066077530384064
+      },
+      "old": {
+        "inside": 0.6967220902442932,
+        "outside": 0.062325477600097656,
+        "border": 0.279487669467926,
+        "offset": 0.0,
+        "color_inside": 0.13107328116893768,
+        "color_outside": 0.08066077530384064,
+        "field": false
+      },
+      "new": {
+        "inside": 0.6967220902442932,
+        "outside": 0.062325477600097656,
+        "border": 0.279487669467926,
+        "offset": 0.0,
+        "color_inside": 0.13107328116893768,
+        "color_outside": 0.08066077530384064,
+        "field": false
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 510,
+      "split": "development",
+      "file": "96-5.png",
+      "shade_fraction": 0.1623828125,
+      "sha256": {
+        "image": "194023a0882bc071aed72869869f5603b1866939cce7a6107599a1e8ea78b290",
+        "mask": "fc890bc6bfe794af0c1b3b55fd91758d6e3cd3e3b1f1be1c139bfcceb2648e02",
+        "target": "635f340d6ff2650532882fb54d2d6867ecb9c4dc39c3ecec4f4a86c72eb8af2c"
+      },
+      "photo": {
+        "inside": 1.414297342300415,
+        "outside": 0.03507649898529053,
+        "border": 0.39164769649505615,
+        "offset": 0.0142899751663208,
+        "color_inside": 0.5665410757064819,
+        "color_outside": 0.11904852837324142
+      },
+      "old": {
+        "inside": 1.4145008325576782,
+        "outside": 0.03505361080169678,
+        "border": 0.39179176092147827,
+        "offset": 0.014302372932434082,
+        "color_inside": 0.5665410757064819,
+        "color_outside": 0.11902813613414764,
+        "field": false
+      },
+      "new": {
+        "inside": 1.4145008325576782,
+        "outside": 0.03505361080169678,
+        "border": 0.39179176092147827,
+        "offset": 0.014302372932434082,
+        "color_inside": 0.5665410757064819,
+        "color_outside": 0.11902813613414764,
+        "field": false
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    },
+    {
+      "row": 527,
+      "split": "held_out",
+      "file": "98-6.png",
+      "shade_fraction": 0.059296875,
+      "sha256": {
+        "image": "0422fd9cb27fdbb47fd0dcd91181ce0e36c3b6cf171e2c627b9b8d4a33754edd",
+        "mask": "f06ada8aba8d29a41235297af868e40b2c44a5af3c7bce6fac27dbd97654eeaa",
+        "target": "975b66545cb525a5bd800f226a178cde7e96bbb68c16d3a76a1df19d811dc9ca"
+      },
+      "photo": {
+        "inside": 2.5303726196289062,
+        "outside": 0.07573699951171875,
+        "border": 0.3704060912132263,
+        "offset": 0.00585627555847168,
+        "color_inside": 0.6219371557235718,
+        "color_outside": 0.0015460522845387459
+      },
+      "old": {
+        "inside": 2.5303726196289062,
+        "outside": 0.07573699951171875,
+        "border": 0.3704060912132263,
+        "offset": 0.00585627555847168,
+        "color_inside": 0.6219371557235718,
+        "color_outside": 0.0015460522845387459,
+        "field": false
+      },
+      "new": {
+        "inside": 0.14086472988128662,
+        "outside": 0.07527327537536621,
+        "border": 0.14734208583831787,
+        "offset": -1.325303077697754,
+        "color_inside": 0.373989462852478,
+        "color_outside": 0.3468151092529297,
+        "field": true
+      },
+      "control": {
+        "inside": 0.0,
+        "outside": 0.0,
+        "border": 0.0,
+        "offset": 0.0,
+        "color_inside": 0.0,
+        "color_outside": 0.0,
+        "field": false
+      }
+    }
+  ]
+}

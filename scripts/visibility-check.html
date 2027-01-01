@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Anime2Rel · 方向光可见度验证</title>
+<style>
+  :root { font: 15px/1.55 system-ui, sans-serif; color: #e9e6df; background: #191918; }
+  body { max-width: 1340px; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; } p { color: #c8c5bc; }
+  article { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,460px),1fr)); gap: 1rem; }
+  figure { margin: 0; } canvas { display: block; width: 100%; margin-top: .35rem; background: #383735; }
+  table { border-collapse: collapse; margin: 1em 0; font-variant-numeric: tabular-nums; }
+  th, td { padding: .2em .9em; text-align: right; border-bottom: 1px solid #444; }
+  select { font: inherit; padding: .35rem; }
+</style>
+<h1>Anime2Rel · 方向光可见度验证</h1>
+<p id="description">黑色表示投影。以解析光线求交为参照，只对墙面和地面上正向受光的像素统计阴影交并比。请打开控制台查看误差和分项计时。</p>
+<p id="status">正在编译材质并渲染七组光线……</p>
+<label>光源方位角、仰角和柔和度　<select id="sun" disabled></select></label>
+<table>
+  <thead><tr><th>光照</th><th class="baseline">原版 16 步</th><th class="intermediate">透视步进</th><th class="current">光源空间</th></tr></thead>
+  <tbody></tbody>
+</table>
+<article>
+  <figure>解析参考<canvas></canvas></figure>
+  <figure><span class="baseline">原版 16 步</span><canvas></canvas></figure>
+  <figure><span class="intermediate">透视步进</span><canvas></canvas></figure>
+  <figure><span class="current">光源空间</span><canvas></canvas></figure>
+</article>
+<script type="module" src="./visibility-check.ts"></script>
+</html>
