@@ -15,6 +15,7 @@ import type { Point } from '@/algo/geometry'
 import { focalLength } from '@/algo/normals'
 import { shade, wrapDiffuse } from '@/algo/shading'
 import { LUMA, type ShRgb, type Vec3 } from '@/algo/sh'
+import type { AnalysisResult } from '@/analysis/protocol'
 import { cameraUp, horizonLine, sampleLocalGroundNormal } from '@/spatial/camera'
 import { depthScaleFor, isMetricDepth } from '@/spatial/depthScale'
 import type { DepthResult } from '@/depth/protocol'
@@ -23,20 +24,23 @@ import { effectiveLight } from '@/lighting/preview'
 import { getLightSpec } from '@/lighting/registry'
 import type { DocState } from '@/state/store'
 import { contactPatches } from './contacts'
+import { influenceParams, reflectedSoles, type InfluenceParams } from './influence'
 import type { ShadowMode } from './model'
+import { packFusionLight, type FusionLight } from './params'
 import { characterBox, characterDepth, characterGround, characterHeight, characterOutline, groundUV, layerUVToDoc } from './placement'
 import { ROW_BINS, type CharacterInfo } from './protocol'
 import { BOUNCE_RADIUS, type GroundSampling } from './grounding'
-import { boundingRect, extrudeCorners, occupancyCorners, shadowMapParams, type ShadowMapParams } from './shadowMap'
+import { boundingRect, extrudeCorners, occupancyCorners, shadowMapParams, uprightCorners, type ShadowMapParams } from './shadowMap'
+import { photoSun } from './sun'
 import { isIdentityWarp } from './warp'
 
 const FULL_BOX: CharacterInfo['bbox'] = { x0: 0, y0: 0, x1: 1, y1: 1 }
 /** 量取脚部宽度的范围：接地点以上包围盒高度的这个比例 */
 const FOOT_BAND = 0.06
 /** 阴影最暗不低于原亮度的这个比例（背景中总有反射光） */
-const MIN_SHADOW = 0.2
+export const MIN_SHADOW = 0.2
 /** 接触阴影在阴影颜色基础上再遮住的环境光比例 */
-const CONTACT_OCCLUSION = 0.55
+export const CONTACT_OCCLUSION = 0.55
 /** 占据体积的范围按立绘起伏 r 的这个区间估计（深度修正可能让起伏略超出 [0,1]） */
 const RELIEF_RANGE = [-0.25, 1.25] as const
 
@@ -44,6 +48,8 @@ export interface ShadowParams {
   /** 接地点（文档像素）与该处的距离，单位与 depthScale 一致 */
   ground: Point
   groundZ: number
+  /** 无深度时仍能在过接地点的平面上投影，不让引擎占位纹理挡掉整片阴影。 */
+  hasDepth: boolean
   /** 背景逆深度到距离的换算（深度校准） */
   depthScale: DepthScale
   /** 焦距（文档像素） */
@@ -59,18 +65,26 @@ export interface ShadowParams {
     /** 第二只脚共用主接触区的方向、颜色与柔和度。 */
     secondary?: { center: Point; axes: [number, number] }
     softness: number
+    /** 接触轮廓的搜索半径系数。手动锚点和无标定背景仅保留椭圆接触区。 */
+    traceScale: number
     /** 阴影最深处的颜色倍率 */
     tint: Vec3
   }
   cast: {
     strength: number
+    /** 所有已启用光源中的下标，平面投影和贴合表面共用。 */
+    lightIndex: number
     /** 地面上背离光源的方向、与之垂直且朝向画面右侧的方向（相机空间单位向量） */
     along: Vec3
     lateral: Vec3
     /** 主光源相对地面的仰角正切 */
     tanElevation: number
-    softness: number
+    /** 阴影随遮挡高度增长的模糊比例。 */
+    blur: number
     tint: Vec3
+    /** 受影点处重新计算投影灯的方向、距离衰减和光锥。rest 近似其余光源和环境光。 */
+    light?: FusionLight
+    rest: Vec3
   }
   /** 实际使用的投影方式：贴合表面需要按地面校准的背景深度，否则按平面计算 */
   mode: ShadowMode
@@ -81,6 +95,7 @@ export interface ShadowParams {
   figure: { planeZ: number; relief: number; reference: number; height: number }
   /** 阴影贴图：贴合表面的投影或立绘自身的投影需要它；都不需要或没有主光源时为 null */
   map: ShadowMapInfo | null
+  influence: InfluenceParams | null
   /** 离地遮蔽与地面反光：都关闭时为 null。范围已换算到米，地面平面过接地点、法线为 normal */
   grounding: {
     point: Vec3
@@ -98,6 +113,8 @@ export interface ShadowMapInfo extends ShadowMapParams {
   body: number
   /** 地面平面：dot(x, normal) = floor */
   floor: number
+  /** 投影体随离地高度增加而向相机移动的斜率。 */
+  tilt: number
   /**
    * 单位遮挡距离的半影半径：平面方式的柔和度换算再乘主光源仰角的正弦。
    * 平面方式的半影与遮挡点的离地高度成正比，遮挡距离 × 仰角正弦就是离地高度，平地上两种方式一样柔和
@@ -123,6 +140,8 @@ export interface ShadowInputs {
   info: CharacterInfo | undefined
   /** 光源分析得到的环境光 SH（27 个系数）；未就绪时为 undefined */
   ambient: ArrayLike<number> | undefined
+  /** 原光证据不足时，自动方向光更像大面积窗光，半影需要相应放宽。 */
+  analysis?: AnalysisResult
   /** 立绘的深度结果：未就绪时立绘按平的处理 */
   character?: DepthResult
   /** 接地点周围的地面颜色（融合 Worker 统计）；未就绪或取不到时为 null */
@@ -134,6 +153,22 @@ const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0
 const smoothstep = (a: number, b: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
   return t * t * (3 - 2 * t)
+}
+
+/**
+ * 弱方向性的环境中，最亮的一边只能估计照明方向。只有同材质明暗对也支持直射光，
+ * 才把它当成窄光源。平滑恢复用户移位后的灯，显式降低灯或投影柔和度也可覆盖此项。
+ */
+function diffusePenumbra(doc: DocState, analysis: AnalysisResult | undefined, lightIndex: number, softness: number) {
+  if (!analysis || lightIndex < 0) return 0
+  const field = analysis.sunField
+  const source = analysis.candidates[field?.source ?? analysis.candidates.findIndex((l) => l.type === 'directional')]
+  const photo = photoSun(source, doc.lighting.lights)
+  if (!photo || photo.characterIndex !== lightIndex || !photo.alignment) return 0
+  const measured = field ? smoothstep(0.015, 0.12, field.coverage) * smoothstep(0.45, 1.25, field.stops) : 0
+  const directional = analysis.diffuse ? 0 : smoothstep(0.23, 0.48, analysis.report.sh?.directionality ?? 0)
+  const diffuse = (1 - measured) * (1 - 0.8 * directional)
+  return 0.27 * diffuse * photo.alignment * smoothstep(0, 0.25, softness) * smoothstep(0, 0.15, doc.fusion.shadow.castSoftness)
 }
 
 /** 接地点以上一小段内立绘不透明区域的左右边界（立绘 UV）；没有不透明像素时为 null。 */
@@ -163,7 +198,7 @@ function groundFrame(doc: DocState, background: DepthResult | undefined, info: C
   if (!bg || !doc.character || waterActive(doc.focus) || cutOff(doc, info)) return null
   const bbox = info?.bbox ?? FULL_BOX
   const fov = doc.scene.fovDeg
-  const ground = characterGround(doc, bg, bbox)
+  const ground = characterGround(doc, bg, bbox, background)
   const depth = characterDepth(doc, background, bbox)
   const scale = depthScaleFor(background, doc.scene.scaleFactor)
   const at = unproject(ground, depth, bg, fov, scale)
@@ -185,19 +220,21 @@ export function groundSampling(doc: DocState, background: DepthResult | undefine
 }
 
 /** 没有立绘、各项都关闭、水体遮挡开启（接地点是水线），或立绘底部被裁切且接地点为自动时返回 null。 */
-export function shadowParams({ doc, background, info, ambient, character, groundColor }: ShadowInputs): ShadowParams | null {
+export function shadowParams({ doc, background, info, ambient, analysis, character, groundColor }: ShadowInputs): ShadowParams | null {
   const ch = doc.character
   const s = doc.fusion.shadow
   const g = doc.fusion.grounding
-  if (s.contact <= 0 && s.cast <= 0 && s.self <= 0 && g.occlusion <= 0 && g.bounce <= 0) return null
+  const influence = doc.fusion.influence
+  const transfer = isMetricDepth(background) && (influence.occlusion > 0 || influence.bounce > 0 || influence.reflection > 0)
+  if (s.contact <= 0 && s.cast <= 0 && s.self <= 0 && g.occlusion <= 0 && g.bounce <= 0 && !transfer) return null
   const frame = groundFrame(doc, background, info)
   if (!frame || !ch) return null
   const { bg, bbox, fov, ground, scale, at, groundZ, focal, height, normal } = frame
   const t = doc.charTransform
 
   // 接触阴影：宽度取脚部的不透明宽度，扁度取视线与地面法线夹角的余弦
-  const { u, v } = groundUV(doc, bbox)
-  const feet = info ? contactPatches(doc, info) : []
+  const { u, v } = groundUV(doc, bbox, background)
+  const feet = info ? contactPatches(doc, info, isMetricDepth(background)) : []
   const span = info && !feet.length ? footSpan(info, v) : null
   const aspect = Math.min(0.6, Math.max(0.1, Math.abs(dot(normal, normalize([-at[0], -at[1], -at[2]])))))
   const ellipse = (x: number, y: number, width: number) => {
@@ -222,6 +259,8 @@ export function shadowParams({ doc, background, info, ambient, character, ground
   const bestContrib = contribution.length ? Math.max(...contribution) : 0
   const main = bestContrib > 1e-6 ? contribution.indexOf(bestContrib) : -1
   const total = shade(normal, amb, lights)
+  const ambientLuma = dot(shade(normal, amb, []), LUMA)
+  const incidentLuma = lights.reduce((sum, l) => sum + Math.max(0, dot(l.color, LUMA)), ambientLuma)
   const rest = shade(
     normal,
     amb,
@@ -230,22 +269,35 @@ export function shadowParams({ doc, background, info, ambient, character, ground
   const tint = total.map((x, c) => (x > 1e-6 ? Math.min(1, Math.max(MIN_SHADOW, rest[c] / x)) : 1)) as Vec3
   const contactTint = tint.map((x) => Math.max(0.1, x * (1 - CONTACT_OCCLUSION))) as Vec3
 
-  // 投影：光源太低时影子过长、不可靠，逐渐淡出；光源在正上方时影子缩在脚下，交给接触阴影
-  let cast = { strength: 0, along: [0, 0, -1] as Vec3, lateral: [1, 0, 0] as Vec3, tanElevation: 1, softness: s.castSoftness, tint }
+  // 投影：光源太低时影子过长、不可靠，逐渐淡出。正上方的光仍会在地面投下身体厚度的影子。
+  const mode: ShadowMode = s.mode === 'surface' && isMetricDepth(background) ? 'surface' : 'plane'
+  // 保留太阳窄半影的调节精度。近距离软光源的有限角直径另外贡献一项。
+  const sourceSoftness = lights[main]?.softness ?? 0
+  const lightIndex = shadowCandidates[main]?.enabledIndex ?? -1
+  const angularBlur = 0.006 + 0.26 * s.castSoftness ** 2 +
+    (shadowCandidates[main]?.light.type === 'directional' ? 0.035 : 0.24) * sourceSoftness ** 2 +
+    diffusePenumbra(doc, analysis, lightIndex, sourceSoftness)
+  const blur = angularBlur / Math.max(0.35, main >= 0 ? dot(normal, lights[main].direction) : 1)
+  const source = shadowCandidates[main]?.light
+  const light = source && packFusionLight(source, bg, fov, scale, Math.hypot(...at))
+  let cast = { strength: 0, lightIndex, along: [0, 0, -1] as Vec3, lateral: [1, 0, 0] as Vec3, tanElevation: 1, blur, tint, light, rest }
   if (main >= 0 && s.cast > 0) {
     const L = lights[main].direction
-    const sin = Math.min(0.999, dot(normal, L))
+    const sin = dot(normal, L)
     const horizontal: Vec3 = [L[0] - sin * normal[0], L[1] - sin * normal[1], L[2] - sin * normal[2]]
     const len = Math.hypot(...horizontal)
-    if (sin > 0 && len > 1e-3) {
+    const strength = s.cast * smoothstep(0.03, 0.15, sin)
+    if (sin > 0 && len > 1e-6) {
       const along = normalize(horizontal.map((x) => -x))
       let lateral = normalize(cross(normal, along))
       if (lateral[0] < 0) lateral = lateral.map((x) => -x) as Vec3
-      cast = { strength: s.cast * smoothstep(0.03, 0.15, sin), along, lateral, tanElevation: sin / Math.sqrt(1 - sin * sin), softness: s.castSoftness, tint }
+      // 平面剪影在天顶退化成线，先淡出，避免亚像素长条随方位角闪烁。
+      cast = { ...cast, strength: mode === 'surface' ? strength : strength * smoothstep(0, 0.015, len), along, lateral, tanElevation: sin / len }
+    } else if (mode === 'surface') {
+      cast.strength = strength
     }
   }
 
-  const mode: ShadowMode = s.mode === 'surface' && isMetricDepth(background) && !!background ? 'surface' : 'plane'
   const relief = character ? doc.focus.thickness * height : 0
   const reference = info?.reliefMedian ?? 0.5
   let map: ShadowMapInfo | null = null
@@ -256,7 +308,10 @@ export function shadowParams({ doc, background, info, ambient, character, ground
     const far = groundZ + (reference - RELIEF_RANGE[0]) * relief
     // 不透明区域的包围盒经变形后的外框：变形是连续的，边界的像就围住了整个区域
     const outline = isIdentityWarp(doc.charWarp) ? characterBox(doc, bbox) : characterOutline(doc, 8, bbox)
-    const corners = extrudeCorners(occupancyCorners(boundingRect(outline, 0.05), bg, focal, Math.max(near, groundZ * 0.05), far), normal, body)
+    const floor = dot(at, normal)
+    const box = occupancyCorners(boundingRect(outline, 0.05), bg, focal, Math.max(near, groundZ * 0.05), far)
+    const { tilt, points } = uprightCorners(box, normal, floor, groundZ)
+    const corners = extrudeCorners(points, normal, body)
     let shadowInput: Parameters<typeof shadowMapParams>[0]
     let areaPenumbraBoost = 0
     if (mainLight.type === 'directional') {
@@ -282,17 +337,22 @@ export function shadowParams({ doc, background, info, ambient, character, ground
     } else {
       shadowInput = { projection: 'ortho', vector: [0, 1, 0] }
     }
-    const params = shadowMapParams(shadowInput, corners)
     const sin = Math.max(0.05, dot(normal, lights[main].direction))
+    const penumbra = blur * sin + areaPenumbraBoost
+    const params = shadowMapParams(shadowInput, corners, penumbra)
     if (params) {
       map = {
         ...params,
         body,
-        floor: dot(at, normal),
-        penumbra: (0.02 + 0.25 * s.castSoftness) * sin + areaPenumbraBoost,
+        floor,
+        tilt,
+        penumbra,
         self: s.self,
         lightIndex: enabledIndex,
       }
+    } else if (mode === 'surface') {
+      // 局部光源位于身体内，无法构造有效的透视投影。保留接触和遮蔽，避免错误的平面长影。
+      cast.strength = 0
     }
   }
   const bounce = groundColor ? g.bounce : 0
@@ -300,18 +360,26 @@ export function shadowParams({ doc, background, info, ambient, character, ground
     g.occlusion > 0 || bounce > 0
       ? { point: at, occlusion: g.occlusion, occlusionRange: g.occlusionRange * height, bounce, bounceRange: g.bounceRange * height, bounceColor: groundColor ?? ([0, 0, 0] as Vec3) }
       : null
+  const dir = horizonLine(doc.scene, bg).dir
+  const effects = transfer ? influenceParams(doc, info?.patches, groundZ, focal, ambientLuma, dot(total, LUMA) - ambientLuma, incidentLuma) : null
+  if (effects?.reflection) effects.soles = reflectedSoles(doc, feet, ground, normal, dir, groundZ, focal, height)
 
   return {
     ground,
     groundZ,
+    hasDepth: !!background,
     depthScale: scale,
     focal,
     normal,
-    contact: { strength: s.contact, ...primary, secondary, dir: horizonLine(doc.scene, bg).dir, softness: s.contactSoftness, tint: contactTint },
+    contact: {
+      strength: s.contact, ...primary, secondary, dir, softness: s.contactSoftness, tint: contactTint,
+      traceScale: isMetricDepth(background) && !doc.fusion.ground && info ? s.contactSize : 0,
+    },
     cast,
     mode,
     figure: { planeZ: groundZ, relief, reference, height },
     map,
+    influence: effects,
     grounding,
   }
 }

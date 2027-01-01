@@ -2,6 +2,7 @@
 import type { DepthScale } from '@/algo/camera'
 import type { Attempt, DepthType, Device, ModelId, ModelSource, Precision } from './models'
 import type { DepthKind, MetricDepthRange, Size } from './pipeline'
+import type { WindowEvidence } from './windowEvidence'
 
 export interface LoadRequest {
   /** 站点根地址（以 / 结尾），用于拼接自托管模型和运行时的地址 */
@@ -77,8 +78,10 @@ export interface DepthResult {
   metricRange?: MetricDepthRange
   /** RGBA16F：引导滤波系数（rgb = a，a = b） */
   coefHalf: Uint16Array
-  /** RGBA16F：r = 未对齐深度，g = 天空遮罩 */
+  /** RGBA16F：r = 未对齐逆深度，g = 天空遮罩；背景 ba = 缩放后的二、三阶矩（见 auxiliary.ts） */
   auxHalf: Uint16Array
+  /** 仅高置信室内场景有值，不改变天空分割与立绘深度。 */
+  windows?: WindowEvidence
   timings: EstimateTimings
 }
 

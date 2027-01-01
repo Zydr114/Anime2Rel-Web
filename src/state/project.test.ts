@@ -27,6 +27,32 @@ describe('v2/v3/v4 project manifest serialization & migration', () => {
   const bgRef = { id: 'a1', name: 'street.jpg', width: 1920, height: 1080, sourceWidth: 1920, sourceHeight: 1080, hasTransparency: false }
   const chRef = { id: 'a2', name: 'hero.png', width: 900, height: 1400, sourceWidth: 900, sourceHeight: 1400, hasTransparency: true }
 
+  it('restores a photo-only relight and preserves explicit primary, secondary and manual color metadata', () => {
+    const doc = createInitialDoc()
+    doc.background = bgRef
+    doc.lighting.lights = [true, false].map((primary) => ({
+      ...newDirectionalLight(0.8), origin: { primary, confidence: 0.8, sources: [primary ? 'E' : 'F'] }, manualColor: true, solar: true,
+    }))
+    doc.lighting.analyzedFor = bgRef.id
+    doc.lighting.samples = [{ x: 0, y: 0.35 }, { x: 0.75, y: 1 }]
+    Object.assign(doc.fusion.backgroundRelight, { recovery: 0.83, daylight: 0.4, parallax: 1.2 })
+    doc.fusion.influence.hideCharacter = true
+    const manifest = projectManifest(doc, 'fusion', {
+      background: { key: 'bg', name: 'street.jpg', type: 'image/jpeg' }, character: null,
+    })
+    const parsed = readManifest(JSON.stringify(manifest))
+    expect(manifestPane(parsed)).toBe('fusion')
+    const restored = conformProject(parsed, { background: bgRef, character: null })
+    expect(restored.character).toBeNull()
+    expect(restored.lighting.lights.map((l) => l.origin?.primary)).toEqual([true, false])
+    expect(restored.lighting.lights[0]).toMatchObject({ manualColor: true, solar: true })
+    expect(restored.lighting.lights.map((l) => l.origin?.sources)).toEqual([['E'], ['F']])
+    expect(restored.lighting.samples).toEqual(doc.lighting.samples)
+    expect(restored.fusion.backgroundRelight).toEqual(doc.fusion.backgroundRelight)
+    expect(restored.fusion.influence).toEqual(doc.fusion.influence)
+    expect(restored.fusion.relight).toEqual(doc.fusion.relight)
+  })
+
   it('round-trips v4 doc state with all 5 light types, relight mode, and creative wheels', () => {
     const doc = createInitialDoc()
     doc.automation = { placement: true, heightMeters: 1.65, localLight: true, receiveShadow: true }
@@ -148,6 +174,9 @@ describe('v2/v3/v4 project manifest serialization & migration', () => {
 
     const restored = conformProject(parsed, { background: bgRef, character: null })
     expect(restored.formatVersion).toBe(4)
+    expect(restored.fusion.backgroundRelight).toMatchObject({ recovery: 0, daylight: 0, parallax: 0, strength: 0.6, shadow: 0.45 })
+    expect(restored.fusion.relight).toMatchObject({ sceneExposure: false, surfaceLight: 0, strength: 0.6 })
+    expect(restored.fusion.influence).toMatchObject({ occlusion: 0, bounce: 0, reflection: 0, hideCharacter: false })
     expect(restored.lighting.lights).toHaveLength(2)
     expect(restored.lighting.lights[0].type).toBe('directional')
     expect(restored.lighting.lights[1].type).toBe('point')
@@ -163,7 +192,7 @@ describe('v2/v3/v4 project manifest serialization & migration', () => {
     const refs = { background: bgRef, character: chRef }
     const raw = { ...manifest, doc: { ...manifest.doc, automation: { placement: true, heightMeters: -9, localLight: 1, receiveShadow: 'false' } } }
     const legacy = readManifest(JSON.stringify({ ...raw, formatVersion: 3 }))
-    expect(conformProject(legacy, refs).automation).toEqual(doc.automation)
+    expect(conformProject(legacy, refs).automation).toEqual({ placement: false, heightMeters: null, localLight: false, receiveShadow: false })
     expect(conformProject(readManifest(JSON.stringify(raw)), refs).automation).toEqual({
       placement: true, heightMeters: 0.2, localLight: false, receiveShadow: false,
     })

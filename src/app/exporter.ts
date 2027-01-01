@@ -57,8 +57,10 @@ export async function exportImage(): Promise<void> {
   controller = new AbortController()
   setProgress(0)
   try {
-    const { background, character, automation } = useApp.getState().doc
-    if (automation.placement || automation.localLight || automation.receiveShadow) {
+    const { background, character, automation, fusion } = useApp.getState().doc
+    const influence = fusion.influence
+    const indirect = character && (influence.occlusion > 0 || influence.bounce > 0 || influence.reflection > 0)
+    if (automation.placement || automation.localLight || automation.receiveShadow || fusion.backgroundRelight.enabled || indirect) {
       await waitForExport(controller.signal)
       const current = useApp.getState().doc
       if (background?.id !== current.background?.id || character?.id !== current.character?.id) throw new Error('素材已更换，请重新导出')

@@ -9,11 +9,12 @@ import type { ShRgb, Vec3 } from '@/algo/sh'
 import type { AnalysisResult } from '@/analysis/protocol'
 import { depthScaleFor } from '@/spatial/depthScale'
 import type { DepthResult } from '@/depth/protocol'
+import { daylightAmbient, daylightFor } from '@/fusion/daylight'
 import { photoLightIndex, sampleLocalLight } from '@/fusion/localLighting'
 import { characterDepth } from '@/fusion/placement'
 import type { CharacterInfo } from '@/fusion/protocol'
 import type { DocState } from '@/state/store'
-import { areaLightBasis, pointLightRadius, type Light } from './model'
+import { areaLightBasis, lightReferenceDistance, pointLightRadius, type Light } from './model'
 
 export interface BallPreview {
   /** 文档像素 */
@@ -59,7 +60,7 @@ export function effectiveLight(light: Light, at: Vec3, size: Size, fovDeg: numbe
       const p = unproject(light.position, light.position.depth, size, fovDeg, scale)
       const v: Vec3 = [p[0] - at[0], p[1] - at[1], p[2] - at[2]]
       const dist = Math.hypot(v[0], v[1], v[2])
-      const k = pointAttenuation(dist, pointLightRadius(light, Math.hypot(at[0], at[1], at[2])))
+      const k = pointAttenuation(dist, pointLightRadius(light, lightReferenceDistance(scale)))
       return { direction: normalize(v), color: [color[0] * k, color[1] * k, color[2] * k], softness: light.softness }
     }
     case 'spot': {
@@ -67,7 +68,7 @@ export function effectiveLight(light: Light, at: Vec3, size: Size, fovDeg: numbe
       const v: Vec3 = [p[0] - at[0], p[1] - at[1], p[2] - at[2]]
       const dist = Math.hypot(v[0], v[1], v[2])
       const dir = normalize(v)
-      const distAtten = pointAttenuation(dist, pointLightRadius(light, Math.hypot(at[0], at[1], at[2])))
+      const distAtten = pointAttenuation(dist, pointLightRadius(light, lightReferenceDistance(scale)))
       const spotDir = normalize(light.direction)
       const spotCos = dot([-dir[0], -dir[1], -dir[2]], spotDir)
       const cone = smoothstep(Math.cos(light.outerAngle), Math.cos(light.innerAngle), spotCos)
@@ -91,7 +92,7 @@ export function effectiveLight(light: Light, at: Vec3, size: Size, fovDeg: numbe
       const dist = Math.hypot(v[0], v[1], v[2])
       const dir = normalize(v)
       const facing = smoothstep(-0.05, 0.15, dot([-dir[0], -dir[1], -dir[2]], normal))
-      const k = pointAttenuation(dist, pointLightRadius(light, Math.hypot(at[0], at[1], at[2]))) * facing
+      const k = pointAttenuation(dist, pointLightRadius(light, lightReferenceDistance(scale))) * facing
       return { direction: dir, color: [color[0] * k, color[1] * k, color[2] * k], softness: light.softness }
     }
   }
@@ -107,7 +108,8 @@ export function computeBallPreview(
   const bg = doc.background
   if (!bg) return null
   const { center, radius } = ballPlacement(doc, bg)
-  const { ambient: k, lights } = doc.lighting
+  const day = daylightFor(doc.fusion.backgroundRelight, doc.lighting, doc.scene, analysis)
+  const { ambient: k, lights } = day.lighting
   const { fovDeg } = doc.scene
   const scale = depthScaleFor(depth, doc.scene.scaleFactor)
   const inverse = characterDepth(doc, depth, bbox)
@@ -120,7 +122,7 @@ export function computeBallPreview(
   return {
     center,
     radius,
-    ambient: Float64Array.from(analysis?.ambient ?? new Array(27).fill(0), (v, i) => v * k * (local?.[i % 3] ?? 1)),
+    ambient: Float64Array.from(daylightAmbient(analysis?.ambient, day.state) ?? new Array(27).fill(0), (v, i) => v * k * (local?.[i % 3] ?? 1)),
     lights: enabled.map((l, i) => {
       const light = effectiveLight(l, at, bg, fovDeg, scale)
       if (i === source && local) light.color = light.color.map((v) => v * local[3]) as Vec3

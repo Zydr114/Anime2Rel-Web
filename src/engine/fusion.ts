@@ -10,6 +10,8 @@ import { FUSION_LIGHTS, type FusionParams } from '@/fusion/params'
 import type { ShadowParams } from '@/fusion/shadow'
 import { evalSh, fromOklab, sampleAt, srgbDecode, srgbEncode, toOklab, type FloatNode, type TextureNode, type TileMapping, type Vec3Node, type Vec4Node } from './nodes'
 import { applyTaggedLightUniforms, createTaggedLightUniforms, evalTaggedLight } from './lightEval'
+import { applyReceiver, receiverLight, receiverUniforms, type ReceiverMaps } from './receiverLight'
+import { applySurfaceLight, surfaceAmbient, surfaceUniforms } from './surfaceLight'
 import { shadowLookup, type ShadowMapUniforms } from './shadowMap'
 
 type Vec2Node = THREE.Node<'vec2'>
@@ -75,6 +77,7 @@ export interface FusionNodeInput {
   self: { uniforms: ShadowMapUniforms; map: THREE.TextureNode; relief: FloatNode }
   /** 实景几何对所选光源的遮挡率，已按证据置信度衰减 */
   receive: { lightIndex: FloatNode; occlusion: FloatNode }
+  receiverMaps: ReceiverMaps
 }
 
 export function createFusionNode(input: FusionNodeInput) {
@@ -93,6 +96,9 @@ export function createFusionNode(input: FusionNodeInput) {
     skinProtect: uniform(0),
 
     relight: uniform(0),
+    sceneExposure: uniform(0),
+    receiver: receiverUniforms(),
+    surface: surfaceUniforms(),
     style: uniform(0),
     celThreshold: uniform(0),
     celSoftness: uniform(0.05),
@@ -183,11 +189,17 @@ export function createFusionNode(input: FusionNodeInput) {
   const V = normalize(P.negate())
   // 立绘自身的投影：立绘正面（含起伏）的三维位置查阴影贴图，乘在主光源的直射光、轮廓光和高光上；强度为 0 时原样输出
   const mu = input.self.uniforms
-  const zFront = mu.planeZ.sub(input.self.relief.sub(mu.reference).mul(mu.relief))
-  const front = vec3(p.x.sub(docSize.x.mul(0.5)), docSize.y.mul(0.5).sub(p.y), mu.focal.negate()).mul(zFront.div(mu.focal))
-  const toMain = select(mu.projection.greaterThan(0.5), normalize(mu.light.sub(front)), mu.forward.negate())
+  const reliefZ = input.self.relief.sub(mu.reference).mul(mu.relief)
+  const zFront = mu.planeZ.sub(reliefZ)
+  const viewRay = vec3(p.x.sub(docSize.x.mul(0.5)), docSize.y.mul(0.5).sub(p.y), mu.focal.negate()).div(mu.focal)
+  const front = viewRay.mul(zFront)
+  // 自影查询与投影体共用竖直截面。保持离地遮蔽与地面反光不依赖是否启用了投影。
+  const denominator = float(1).add(mu.tilt.mul(dot(viewRay, mu.up)))
+  const depthOnPlane = mu.planeZ.add(mu.tilt.mul(mu.floor)).div(max(denominator, 0.1))
+  const blocker = viewRay.mul(depthOnPlane.sub(reliefZ))
+  const toMain = select(mu.projection.greaterThan(0.5), normalize(mu.light.sub(blocker)), mu.forward.negate())
   const offset = mu.height.mul(float(SELF_OFFSET[1]).mul(float(1).sub(saturate(dot(N, toMain)))).add(SELF_OFFSET[0]))
-  const receiver = front.add(normalize(front).mul(offset.negate()))
+  const receiver = blocker.add(normalize(blocker).mul(offset.negate()))
   const unblocked = select(mu.self.greaterThan(0), float(1).sub(shadowLookup(mu, input.self.map, receiver, mu.height.mul(SELF_BIAS)).mul(mu.self)), float(1))
   // 离地遮蔽乘在环境光上，地面反光加在光照中：都按立绘正面到地面平面的高度衰减，朝下的面更明显
   const h = dot(front.sub(u.groundPoint), u.groundUp)
@@ -211,7 +223,12 @@ export function createFusionNode(input: FusionNodeInput) {
     })
     return value
   })()
-  let irradiance: Vec3Node = max(evalSh(u.sh, N), vec3(0)).mul(local.rgb).mul(occlusion).add(bounce)
+  // 与向场景投影时使用同一层人物起伏。脚底逐渐吸附回支撑平面，防止鞋边漏光。
+  const lift = dot(P.sub(u.receiver.point), u.receiver.up)
+  const receiverPoint = mix(P, front, smoothstep(0, max(mu.height.mul(0.08), 1e-5), lift))
+  const measured = receiverLight(input.receiverMaps, u.receiver, receiverPoint, docSize, alpha)
+  const ambient = max(evalSh(u.sh, N), vec3(0)).mul(local.rgb).mul(measured.rgb)
+  let irradiance: Vec3Node = surfaceAmbient(u.surface, input.receiverMaps.surface, p, N, ambient).mul(occlusion).add(bounce)
   let rimLight: Vec3Node = vec3(0)
   let standaloneRimLight: Vec3Node = vec3(0)
   let specLight: Vec3Node = vec3(0)
@@ -225,7 +242,8 @@ export function createFusionNode(input: FusionNodeInput) {
     const softness = l.params.x
     const shadowed = select(abs(mu.lightIndex.sub(i)).lessThan(0.5), unblocked, float(1))
     // 两种证据都指向同一实景遮挡时只用更强的一项。立绘自身投影是独立的遮挡。
-    const photo = select(u.photoLightIndex.equal(i), local.a, float(1))
+    const coarse = select(u.photoLightIndex.equal(i), local.a, float(1))
+    const photo = select(u.receiver.index.equal(i), min(coarse, measured.a), coarse)
     const geometry = select(input.receive.lightIndex.equal(i), input.receive.occlusion.oneMinus(), float(1))
     const color = l.color.mul(ev.atten).mul(shadowed).mul(min(photo, geometry))
     const x = dot(N, ev.dir)
@@ -288,7 +306,12 @@ export function createFusionNode(input: FusionNodeInput) {
   const rimLimited = select(rimY.lessThan(knee), rimY, knee.mul(float(2).sub(exp(rimY.div(knee).oneMinus()))))
   const rim = rimRaw.mul(rimLimited.div(max(rimY, 1e-6)))
   const spec = specLight.mul(u.specular.mul(u.mid).mul(2).mul(lineMask))
-  const relit = matched.mul(mix(vec3(1), ratio, u.relight)).add(rim).add(spec)
+  const raw = matched.mul(mix(vec3(1), ratio, u.relight)).add(rim).add(spec)
+  // 一次性对最亮通道做软肩压缩，保留白衣褶皱和肤色色相。关闭场景曝光时保持旧曲线。
+  const peak = max(max(raw.r, raw.g), raw.b)
+  const excess = max(peak.sub(0.64), 0)
+  const compress = excess.mul(excess).div(excess.add(0.38)).div(max(peak, 1e-5))
+  const relit = raw.mul(float(1).sub(compress.mul(u.sceneExposure)))
 
   // Light Wrap：边缘带内按滤色增量叠加模糊背景，保留 HDR 高光不被压暗
   const lit = min(relit, vec3(1))
@@ -326,6 +349,9 @@ export function applyFusionParams(u: FusionUniforms, params: FusionParams): void
   u.skinProtect.value = params.skinProtect
 
   u.relight.value = params.relight
+  u.sceneExposure.value = params.sceneExposure ? Math.min(1, params.relight * 4) : 0
+  applyReceiver(u.receiver, params.measured)
+  applySurfaceLight(u.surface, params.surfaceLight)
   u.style.value = params.style
   u.celThreshold.value = params.cel.threshold
   u.celSoftness.value = Math.max(params.cel.softness, 1e-3)

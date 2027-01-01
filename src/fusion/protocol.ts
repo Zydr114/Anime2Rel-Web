@@ -1,6 +1,6 @@
 /** 融合 Worker 与主线程之间的接口类型。 */
 import type { Mat3 } from '@/algo/cat'
-import type { Size } from '@/algo/geometry'
+import type { Point, Size } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
 import type { CharWarp } from './warp'
 import type { DepthEditRaster } from './depthEdit'
@@ -41,6 +41,15 @@ export interface FootContact {
   u: number
   v: number
   width: number
+  /** 透视中脚尖与后跟不在同一行，三点近似连续的鞋底轮廓，均为立绘 UV。 */
+  sole?: [Point, Point, Point]
+}
+
+/** 立绘形状的面积采样，位置及覆盖面积均按立绘 UV 表示，变形后重算。 */
+export interface FigurePatch {
+  u: number
+  v: number
+  area: number
 }
 
 export interface CharacterInfo {
@@ -48,6 +57,7 @@ export interface CharacterInfo {
   bbox: { x0: number; y0: number; x1: number; y1: number; anchor?: { u: number; v: number } }
   /** 原始立绘 UV 中的 1～2 个可信接触区，未识别时为空。 */
   contacts?: FootContact[]
+  patches?: FigurePatch[]
   /** 不透明区域内立绘自身深度的中位数，作为起伏的基准；深度未就绪时为 0.5 */
   reliefMedian: number
   /** 立绘底部被裁切（半身像）：不透明区域贴着立绘底边，且最下方几行大部分不透明。按原立绘判断，不受变形影响 */
@@ -59,7 +69,7 @@ export interface CharacterInfo {
 }
 
 /** 立绘变形后重新统计的部分 */
-export type WarpedGeometry = Pick<CharacterInfo, 'bbox' | 'rows' | 'rowSpan'>
+export type WarpedGeometry = Pick<CharacterInfo, 'bbox' | 'rows' | 'rowSpan' | 'patches'>
 
 export interface WarpRequest {
   id: string

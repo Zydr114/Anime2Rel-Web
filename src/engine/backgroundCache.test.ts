@@ -7,9 +7,10 @@ import { backgroundRelightKey } from './bgRelight'
 import { createDofUniforms } from './dof'
 import { Engine } from './Engine'
 import { createTileMapping } from './nodes'
+import { motionUniforms } from './sunMotion'
 
-function scene(x: number, point = false) {
-  const light = point ? newPointLight({ x: 200, y: 200, depth: 0.6 }) : newDirectionalLight()
+function scene(radius?: number) {
+  const light = radius != null ? newPointLight({ x: 200, y: 200, depth: 0.6 }, 0.5, radius) : newDirectionalLight()
   return backgroundRelightParams({
     backgroundRelight: { enabled: true, mode: 'replace', strength: 0.8, shadow: 0.6, specular: 0.3 },
     lighting: { ...DEFAULT_LIGHTING, lights: [light] },
@@ -17,18 +18,16 @@ function scene(x: number, point = false) {
     fovDeg: 60,
     depthScale: { a: 1, b: 0, far: 100 },
     ambient: undefined,
-    center: { x, y: 400 },
-    depth: 0.5,
   })
 }
 
 describe('背景缓存', () => {
   it('方向光忽略无效的参考半径，点光源半径、SH、基准与灯位变化正常失效', () => {
-    const params = scene(500)
+    const params = scene()
     const key = backgroundRelightKey(params)
     expect(key).not.toBe('')
-    expect(backgroundRelightKey(scene(20))).toBe(key)
-    expect(backgroundRelightKey(scene(20, true))).not.toBe(backgroundRelightKey(scene(500, true)))
+    expect(backgroundRelightKey({ ...params, referenceDistance: 20 })).toBe(key)
+    expect(backgroundRelightKey(scene(2))).not.toBe(backgroundRelightKey(scene(5)))
     expect(backgroundRelightKey({ ...params, strength: 0.25 })).not.toBe(key)
     expect(backgroundRelightKey({ ...params, shadowLightIndices: [-1, -1, -1] })).not.toBe(key)
     expect(backgroundRelightKey({ ...params, baseLights: params.lights })).not.toBe(key)
@@ -45,11 +44,13 @@ describe('背景缓存', () => {
     const engine: Pick<Engine, 'setBackgroundRelight' | 'setFocus'> & {
       backgroundDirty: boolean
       focus: FocusParams | null
-    } = Object.assign(Object.create(Engine.prototype), { dof: createDofUniforms(), syncDisplay() {} })
-    engine.setBackgroundRelight(scene(500))
+    } = Object.assign(Object.create(Engine.prototype), {
+      dof: createDofUniforms(), sunlight: { motion: motionUniforms() }, syncDisplay() {},
+    })
+    engine.setBackgroundRelight(scene())
     expect(engine.backgroundDirty).toBe(true)
     engine.backgroundDirty = false
-    engine.setBackgroundRelight(scene(500))
+    engine.setBackgroundRelight(scene())
     expect(engine.backgroundDirty).toBe(false)
     engine.setBackgroundRelight(null)
     expect(engine.backgroundDirty).toBe(true)

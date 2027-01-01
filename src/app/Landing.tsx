@@ -1,7 +1,7 @@
 /**
  * Anime2Rel 独立起始页（复刻原版胶片奢华暗调玻璃美学）：
  * - 顶部香槟柔光 + 胶片颗粒 + 动态 HeroMark + 衬线体「Anime2Rel」（2 香槟金斜体高亮）；
- * - 双暗色玻璃卡片（带 BorderBeam 流光边框），背景照片与透明背景立绘均齐备后方可开始；
+ * - 双暗色玻璃卡片（带 BorderBeam 流光边框），可仅用背景照片开始调光；
  * - 底部流光主按钮「开始溶图」+ 玻璃胶囊「继续上次的工程」/「打开工程文件」。
  */
 import { useEffect, useState, type CSSProperties } from 'react'
@@ -228,15 +228,8 @@ export function Landing() {
   const setColorMode = useUI((s) => s.setColorMode)
   const [pageDrop, setPageDrop] = useState(false)
 
-  const canEnter = Boolean(background && character)
-  const missingHint =
-    !background && !character
-      ? '请先选择背景照片和立绘'
-      : !background
-        ? '请先选择背景照片'
-        : !character
-          ? '请先选择透明背景立绘'
-          : null
+  const canEnter = Boolean(background)
+  const missingHint = !background ? '请先选择背景照片' : !character ? '可稍后在「场景」中导入立绘' : null
 
   return (
     <div
@@ -318,7 +311,7 @@ export function Landing() {
           </div>
         </div>
 
-        {/* 双玻璃卡片（带流光边框，均需齐备） */}
+        {/* 双玻璃卡片（带流光边框） */}
         <div className="animate-landing-fade flex flex-wrap justify-center gap-6" style={{ animationDelay: '0.14s' }}>
           <DropZone
             role="background"
@@ -329,7 +322,7 @@ export function Landing() {
           <DropZone
             role="character"
             title="立绘"
-            hint="必须是带透明背景的 PNG / WebP"
+            hint="可选，使用带透明背景的 PNG / WebP"
             asset={character}
           />
         </div>
@@ -340,7 +333,10 @@ export function Landing() {
             <button
               type="button"
               disabled={!canEnter}
-              onClick={() => start()}
+              onClick={() => {
+                if (!character) useUI.getState().setPane('fusion')
+                start()
+              }}
               data-testid="start"
               className="shimmer-cta h-12 px-10 text-[15.5px] font-medium"
             >
@@ -353,7 +349,7 @@ export function Landing() {
               )}
               <span className="shimmer-cta-backdrop" aria-hidden="true" />
               <span className="shimmer-cta-sheen" aria-hidden="true" />
-              <span className="relative z-10">开始溶图</span>
+              <span className="relative z-10">{background && !character ? '开始调整光照' : '开始溶图'}</span>
             </button>
             {missingHint && (
               <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>

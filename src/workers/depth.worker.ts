@@ -6,6 +6,8 @@ import * as Comlink from 'comlink'
 import * as ort from 'onnxruntime-web/webgpu'
 import runtime from 'virtual:ort-runtime'
 import { toHalf } from '@/algo/half'
+import { packDepthAux } from '@/depth/auxiliary'
+import { windowEvidence } from '@/depth/windowEvidence'
 import { cachedBytes, clearBlobCache, loadBlob } from '@/depth/blobStore'
 import { getModel, modelUrls, planAttempts, type Attempt, type Device, type DeviceCaps, type ModelId, type ModelSpec, type Precision } from '@/depth/models'
 import { mogeOutputsToGeometry, toMogeInput } from '@/depth/moge'
@@ -59,9 +61,8 @@ function buildResultFromMoge(cache: CachedMogeBackground, fixedFovLongDeg?: numb
   const n = cache.gSize.width * cache.gSize.height
   const coefHalf = new Uint16Array(n * 4)
   for (let i = 0; i < coefHalf.length; i++) coefHalf[i] = toHalf(maps.coef[i])
-  const auxHalf = new Uint16Array(n * 4)
-  halves(maps.rawUp, auxHalf, 4, 0)
-  if (maps.sky) halves(maps.sky, auxHalf, 4, 1)
+  const auxHalf = packDepthAux(maps.rawUp, maps.sky)
+  const windows = windowEvidence(maps, cache.guidePx.guide)
   const t3 = performance.now()
 
   return {
@@ -81,6 +82,7 @@ function buildResultFromMoge(cache: CachedMogeBackground, fixedFovLongDeg?: numb
     metricRange: maps.metricRange,
     coefHalf,
     auxHalf,
+    windows,
     timings: { prepare: prepareMs, inference: cache.inferenceMs, post: t3 - t2 },
   }
 }
@@ -166,10 +168,6 @@ function draw(bitmap: ImageBitmap, size: Size): Uint8ClampedArray {
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(bitmap, 0, 0, size.width, size.height)
   return ctx.getImageData(0, 0, size.width, size.height).data
-}
-
-function halves(src: Float32Array, out: Uint16Array, stride: number, offset: number): void {
-  for (let i = 0; i < src.length; i++) out[i * stride + offset] = toHalf(src[i])
 }
 
 async function loadModel(request: LoadRequest, onProgress: (p: LoadProgress) => void): Promise<LoadResult> {
@@ -313,9 +311,8 @@ const api: DepthWorkerApi = {
     const n = gSize.width * gSize.height
     const coefHalf = new Uint16Array(n * 4)
     for (let i = 0; i < coefHalf.length; i++) coefHalf[i] = toHalf(maps.coef[i])
-    const auxHalf = new Uint16Array(n * 4)
-    halves(maps.rawUp, auxHalf, 4, 0)
-    if (maps.sky) halves(maps.sky, auxHalf, 4, 1)
+    const auxHalf = packDepthAux(maps.rawUp, maps.sky)
+    const windows = kind === 'background' ? windowEvidence(maps, guidePx.guide) : undefined
     const t3 = performance.now()
 
     const result: DepthResult = {
@@ -335,10 +332,12 @@ const api: DepthWorkerApi = {
       metricRange: maps.metricRange,
       coefHalf,
       auxHalf,
+      windows,
       timings: { prepare: t1 - t0, inference: t2 - t1, post: t3 - t2 },
     }
     const buffers = [maps.depth.buffer, maps.normal.buffer, coefHalf.buffer, auxHalf.buffer]
     if (maps.sky) buffers.push(maps.sky.buffer)
+    if (result.windows) buffers.push(result.windows.transmission.buffer)
     return Comlink.transfer(result, buffers as ArrayBuffer[])
   },
 
@@ -347,6 +346,7 @@ const api: DepthWorkerApi = {
     const result = buildResultFromMoge(cachedBgMoge, fovLongDeg)
     const buffers = [result.depth.buffer, result.normal.buffer, result.coefHalf.buffer, result.auxHalf.buffer]
     if (result.sky) buffers.push(result.sky.buffer)
+    if (result.windows) buffers.push(result.windows.transmission.buffer)
     return Comlink.transfer(result, buffers as ArrayBuffer[])
   },
 

@@ -5,6 +5,37 @@ import type { CharacterInfo, FootContact } from './protocol'
 import { warpPoint } from './warp'
 
 /**
+ * 支撑区只记录最低的一截鞋底。为反射延伸到可见鞋跟，遇到台阶式跳变即停，
+ * 防止相邻的另一只鞋串进来。用三段中位数拟合二次曲线，平滑抗锯齿和鞋底花纹。
+ */
+function soleProfile(bottom: Uint16Array, left: number, right: number, floor: number, h: number, height: number): FootContact['sole'] {
+  const extend = (x: number, step: number) => {
+    for (let i = 0; i < 0.12 * h; i++) {
+      const next = bottom[x + step]
+      if (!next || next < floor - 0.055 * h || Math.abs(next - bottom[x]) > 0.016 * h) break
+      x += step
+    }
+    return x
+  }
+  const start = extend(left, -1), end = extend(right, 1) + 1
+  const span = end - start
+  if (span < 9 || span > 0.25 * h) return
+  const median = (i: number) => {
+    const ys = bottom.slice(start + Math.floor(i * span / 3), start + Math.floor((i + 1) * span / 3)).sort()
+    return ys[ys.length >> 1]
+  }
+  const a = median(0), b = median(1), c = median(2)
+  if (Math.min(a, b, c) >= floor - 0.001 * h) return
+  // 三段采样位置分别为 −2/3、0、2/3，解出区间两端和中点的高度。
+  const slope = (c - a) * 0.75, curve = (a + c - 2 * b) * 1.125
+  const point = (u: number) => ({
+    x: (start + (1 + u) * span * 0.5) / bottom.length,
+    y: Math.max(floor - 0.055 * h, Math.min(floor, b + slope * u + curve * u * u)) / height,
+  })
+  return [point(-1), point(0), point(1)]
+}
+
+/**
  * 从腰部向下跟踪连通的横截面，记录每列最低的有效轮廓。
  * 两个长度为图宽的行缓冲足够，无需为整张图做连通域标记。
  */
@@ -61,7 +92,12 @@ export function detectFootContacts(alpha: Float32Array | Uint8Array, width: numb
     x = right
     const span = right + 1 - left
     // 及地的宽裙摆保留一个接触区，限制半影宽度，避免一大片阴影。
-    if (span >= sole) feet.push({ u: (left + right + 1) / (2 * width), v: floor / height, width: Math.min(span, 0.24 * h) / width })
+    if (span >= sole) {
+      const foot: FootContact = { u: (left + right + 1) / (2 * width), v: floor / height, width: Math.min(span, 0.24 * h) / width }
+      const profile = soleProfile(bottom, left, right, floor, h, height)
+      if (profile) foot.sole = profile
+      feet.push(foot)
+    }
   }
   if (feet.length > 2) feet.sort((a, b) => b.width - a.width).splice(2)
   return feet.sort((a, b) => a.u - b.u)
@@ -75,16 +111,20 @@ export function contactAnchor(feet: FootContact[]): CharacterInfo['bbox']['ancho
 }
 
 /** 求解器和阴影共用变形后的接触区。手动锚点仅在指定位置保留一个接触区。 */
-export function contactPatches(doc: DocState, info: CharacterInfo): FootContact[] {
+export function contactPatches(doc: DocState, info: CharacterInfo, metric = false): FootContact[] {
   const manual = doc.fusion.ground
-  if (!doc.automation?.placement || (!manual && (info.cut || waterActive(doc.focus)))) return []
+  if (!manual && ((!doc.automation?.placement && !metric) || info.cut || waterActive(doc.focus))) return []
   const feet = info.contacts ?? []
-  const raw = manual ? [{ ...manual, width: feet[0]?.width ?? 0.12 }] : feet
-  return raw.map(({ u, v, width }) => {
+  const raw: FootContact[] = manual ? [{ ...manual, width: feet[0]?.width ?? 0.12 }] : feet
+  return raw.map(({ u, v, width, sole }) => {
     const p = warpPoint(doc.charWarp, { x: u, y: v })
     const x = Math.min(1 - width, Math.max(0, u - width / 2))
     const left = warpPoint(doc.charWarp, { x, y: v })
     const right = warpPoint(doc.charWarp, { x: x + width, y: v })
-    return { u: p.x, v: p.y, width: Math.abs(right.x - left.x) }
+    const patch: FootContact = { u: p.x, v: p.y, width: Math.abs(right.x - left.x) }
+    if (!manual && metric && doc.fusion.influence.reflection > 0) {
+      patch.sole = sole ? [warpPoint(doc.charWarp, sole[0]), warpPoint(doc.charWarp, sole[1]), warpPoint(doc.charWarp, sole[2])] : [left, p, right]
+    }
+    return patch
   })
 }

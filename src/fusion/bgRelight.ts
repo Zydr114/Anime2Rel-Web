@@ -7,26 +7,29 @@
  * - 「仅新光源（newOnly）」模式把分析光源固定视作原图已有光照，仅让手动新增光源（origin === null）参与背景重光照；
  * - 独立轮廓光（type === 'rim'，affectsBackground === false）始终被排除在背景重光照之外，避免污染背景比值。
  */
-import { unproject, type DepthScale } from '@/algo/camera'
+import type { DepthScale } from '@/algo/camera'
 import { luminance } from '@/algo/cat'
-import { clamp, type Point, type Size } from '@/algo/geometry'
+import { clamp, type Size } from '@/algo/geometry'
 import { focalLength } from '@/algo/normals'
 import { evalSh, type ShRgb, type Vec3 } from '@/algo/sh'
 import { wrapDiffuse } from '@/algo/shading'
 import type { LightCandidate } from '@/analysis/protocol'
 import {
   LIGHT_TYPE_TAG,
+  lightReferenceDistance,
   lightsFromCandidates,
   type Light,
   type LightingDoc,
 } from '@/lighting/model'
 import { getLightSpec } from '@/lighting/registry'
+import { daylightAmbient, type Daylight } from './daylight'
 import type { BackgroundRelightMode, FusionDoc } from './model'
+import { photoSun, type PhotoSun } from './sun'
 import { effectiveFusionLight, FUSION_LIGHTS, packFusionLight, type FusionLight } from './params'
 
 /** 传给着色器的基准分析光源上限（自动分析最多输出 MAX_CANDIDATES = 3 盏） */
 export const BG_BASE_LIGHTS = 4
-/** 同时参与背景深度感知屏幕空间阴影的增量光源上限 */
+/** 同时参与光源空间投影的增量背景灯上限 */
 export const BG_SHADOW_LIGHTS = 3
 
 /** SH L0 常量基函数值 Y_0^0 = 1 / (2√π) */
@@ -42,6 +45,11 @@ export interface BackgroundRelightLight extends FusionLight {
 }
 
 export interface BackgroundRelightParams {
+  daylight?: Daylight
+  sun: PhotoSun | null
+  /** 使用实测日照的权重。 */
+  recovery: number
+  parallax: number
   enabled: boolean
   mode: BackgroundRelightMode
   strength: number
@@ -72,6 +80,7 @@ const HEMISPHERE: Vec3[] = Array.from({ length: HEMISPHERE_SAMPLES }, (_, i) => 
 })
 
 export interface BackgroundRelightInputs {
+  daylight?: Daylight
   backgroundRelight: FusionDoc['backgroundRelight']
   lighting: LightingDoc
   fovDeg: number
@@ -80,9 +89,7 @@ export interface BackgroundRelightInputs {
   ambient: ArrayLike<number> | undefined
   /** 背景分析得到的原始候选光源列表（作为照片烘焙光照的不可变基准） */
   baselineCandidates?: readonly LightCandidate[]
-  /** 参考位置（有立绘时为立绘中心与深度，否则为画面中心与中位深度） */
-  center: Point
-  depth: number
+  sunSource?: number
   depthScale: DepthScale
 }
 
@@ -97,12 +104,17 @@ function vec3Dist(a: Vec3, b: Vec3): number {
 
 const affectsBg = (l: Light): boolean => l.enabled && getLightSpec(l.type).capabilities.affectsBackground
 
+/** 背景中实际可产生新投影的灯，顺序与灯光参数和阴影槽位一致。 */
+export function backgroundLights(lights: readonly Light[], mode: BackgroundRelightMode): Light[] {
+  return lights.filter((l) => affectsBg(l) && (mode !== 'newOnly' || l.origin === null)).slice(0, FUSION_LIGHTS)
+}
+
 function toFusionLight(light: Light, size: Size, fovDeg: number, depthScale: DepthScale, referenceDistance: number): FusionLight {
   return packFusionLight(light, size, fovDeg, depthScale, referenceDistance, 1)
 }
 
 function baselineFromCandidates(candidates: readonly LightCandidate[], size: Size, fovDeg: number, depthScale: DepthScale, referenceDistance: number): FusionLight[] {
-  return lightsFromCandidates(candidates, size)
+  return lightsFromCandidates(candidates, size, true)
     .filter(affectsBg)
     .slice(0, BG_BASE_LIGHTS)
     .map((l) => toFusionLight(l, size, fovDeg, depthScale, referenceDistance))
@@ -219,21 +231,30 @@ function computeDeltaWeight(curr: FusionLight, baseLights: readonly FusionLight[
 
 function selectShadowLights(lights: readonly BackgroundRelightLight[], at: Vec3): [number, number, number] {
   const scored: { index: number; score: number }[] = []
+  const reserve: typeof scored = []
   lights.forEach((l, index) => {
     if (l.deltaWeight <= 0.02) return
     const eff = effectiveFusionLight(l, at)
     const score = l.deltaWeight * luminance(eff.color)
     if (score > 1e-5) scored.push({ index, score })
+    else if (l.typeTag === LIGHT_TYPE_TAG.spot || l.typeTag === LIGHT_TYPE_TAG.area) {
+      // 参考点可能刚好在光锥外或灯背后，画面边缘仍有直射光。按发光半球的覆盖率
+      // 估计优先级，只用空余的投影槽。实际衰减和光锥逐像素求值。
+      const coverage = l.typeTag === LIGHT_TYPE_TAG.spot ? 1 - l.params[3] : 1
+      const power = l.deltaWeight * luminance(l.color)
+      if (power > 1e-5) reserve.push({ index, score: power * coverage })
+    }
   })
   scored.sort((a, b) => b.score - a.score)
+  if (scored.length < BG_SHADOW_LIGHTS) scored.push(...reserve.sort((a, b) => b.score - a.score))
   return [scored[0]?.index ?? -1, scored[1]?.index ?? -1, scored[2]?.index ?? -1]
 }
 
 export function backgroundRelightParams(input: BackgroundRelightInputs): BackgroundRelightParams {
   const { backgroundRelight: bg, lighting, size, fovDeg, depthScale } = input
   const focal = focalLength(size.width, size.height, fovDeg)
-  const at = unproject(input.center, input.depth, size, fovDeg, depthScale)
-  const referenceDistance = Math.max(Math.hypot(...at), 1e-4)
+  const referenceDistance = lightReferenceDistance(depthScale)
+  const at: Vec3 = [0, 0, -referenceDistance]
   const mode: BackgroundRelightMode = bg.mode ?? 'replace'
 
   const rawBaseAmbient: ShRgb = Float64Array.from(input.ambient ?? new Array<number>(27).fill(0))
@@ -247,7 +268,7 @@ export function backgroundRelightParams(input: BackgroundRelightInputs): Backgro
   let hasChanges: boolean
 
   if (mode === 'newOnly') {
-    const newEnabled = lighting.lights.filter((l) => affectsBg(l) && l.origin === null).slice(0, FUSION_LIGHTS)
+    const newEnabled = backgroundLights(lighting.lights, mode)
     const analyzedEnabled = lighting.lights.filter((l) => affectsBg(l) && l.origin !== null)
     const newFusion: BackgroundRelightLight[] = newEnabled.map((l) => ({
       ...toFusionLight(l, size, fovDeg, depthScale, referenceDistance),
@@ -275,17 +296,18 @@ export function backgroundRelightParams(input: BackgroundRelightInputs): Backgro
           .slice(0, BG_BASE_LIGHTS)
           .map((l) => toFusionLight(l, size, fovDeg, depthScale, referenceDistance))
 
-    const enabledLights = lighting.lights.filter(affectsBg).slice(0, FUSION_LIGHTS)
+    const enabledLights = backgroundLights(lighting.lights, mode)
     currLights = enabledLights.map((l) => {
       const f = toFusionLight(l, size, fovDeg, depthScale, referenceDistance)
       return { ...f, deltaWeight: computeDeltaWeight(f, baseLights, l.origin !== null) }
     })
 
     baseAmbient = Float64Array.from(rawBaseAmbient)
-    currAmbient = Float64Array.from(rawBaseAmbient, (v) => v * lighting.ambient)
+    currAmbient = Float64Array.from(daylightAmbient(rawBaseAmbient, input.daylight)!, (v) => v * lighting.ambient)
     baseRefLuma = hemisphereRefLuma(baseAmbient, baseLights, at)
 
-    const ambientSame = !hasRawAmbient || Math.abs(lighting.ambient - 1) < 1e-4
+    const ambientSame = !hasRawAmbient || (Math.abs(lighting.ambient - 1) < 1e-4
+      && !input.daylight?.skyScale.some((v) => Math.abs(v - 1) >= 1e-4))
     const lightsSame = sameLightSet(currLights, baseLights)
     hasChanges = !(ambientSame && lightsSame)
 
@@ -304,6 +326,10 @@ export function backgroundRelightParams(input: BackgroundRelightInputs): Backgro
   const enabled = bg.enabled && lit && bg.strength > 0
 
   return {
+    daylight: mode === 'replace' ? input.daylight : undefined,
+    sun: photoSun(input.baselineCandidates?.[input.sunSource ?? -1], lighting.lights),
+    parallax: bg.parallax ?? 0,
+    recovery: mode === 'replace' ? (bg.recovery ?? 1) : 0,
     enabled,
     mode,
     strength: enabled ? bg.strength : 0,

@@ -45,7 +45,7 @@ function prepare(doc: DocState, depth: DepthResult, info: CharacterInfo, options
   if (!(height > 0)) return null
   const map = options.support ?? getSupportMap(depth, doc.scene)
   const focal = cameraFocal(doc.scene, bg)
-  const uv = groundUV(doc, info.bbox)
+  const uv = groundUV(doc, info.bbox, depth)
   const anchor = offset(t, ch, uv.u, uv.v)
   const origin = { x: t.x + anchor.x * t.scale, y: t.y + anchor.y * t.scale }
   // 初始立绘可能在画外、天空或墙面上。此时由背景中位数推出来的原始身高没有意义。
@@ -53,7 +53,7 @@ function prepare(doc: DocState, depth: DepthResult, info: CharacterInfo, options
   if (depth.metricScale && target == null && (doc.fusion.depthMeters !== null || map.ids[supportIndex(map, origin, bg)])) {
     target = characterHeightMeters(height * t.scale, characterMeters(doc, depth, info.bbox), bg, doc.scene)
   }
-  const feet = contactPatches(doc, info).flatMap(({ u, v, width }) =>
+  const feet = contactPatches(doc, info, !!depth.metricScale).flatMap(({ u, v, width }) =>
     [u - width * 0.3, u, u + width * 0.3].map((x) => offset(t, ch, x, v)),
   )
 

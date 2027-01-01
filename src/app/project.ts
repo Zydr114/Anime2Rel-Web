@@ -78,7 +78,7 @@ export function formatRestoreNotification(
   if (warnings.length === 0) {
     return entered
       ? { message: baseSuccess, level: 'info' }
-      : { message: '工程已加载背景，请再导入二次元立绘后进入工作台', level: 'warn' }
+      : { message: '工程未能进入工作台，请检查背景素材', level: 'warn' }
   }
   const types: string[] = []
   for (const w of warnings) {
@@ -89,7 +89,7 @@ export function formatRestoreNotification(
   const summary = `已忽略 ${warnings.length} 盏未知光源${detail}`
   return entered
     ? { message: `${baseSuccess}，但${summary}`, level: 'warn' }
-    : { message: `工程已加载背景（${summary}），请再导入二次元立绘后进入工作台`, level: 'warn' }
+    : { message: `工程未能进入工作台（${summary}）`, level: 'warn' }
 }
 
 async function restoreFromManifest(
@@ -141,12 +141,9 @@ async function restoreFromManifest(
     useUI.getState().setDynamicSeed(extractSeedFromBitmap(bgEntry.bitmap))
   }
   useUI.getState().setPane(manifestPane(manifest))
-  useApp.getState().loadDoc(doc, !!(background && character))
-  if (background && character) {
-    scheduleAutosave(0)
-    return { entered: true, warnings }
-  }
-  return { entered: false, warnings }
+  useApp.getState().loadDoc(doc)
+  scheduleAutosave(0)
+  return { entered: true, warnings }
 }
 
 export const isProjectFile = (file: File) => file.name.toLowerCase().endsWith(PROJECT_EXTENSION)
@@ -281,7 +278,7 @@ async function runAutosave(): Promise<void> {
     return
   }
   const { doc, started, gestureBase } = useApp.getState()
-  if (!started || !doc.background || !doc.character) return
+  if (!started || !doc.background) return
   if (gestureBase) {
     scheduleAutosave()
     return

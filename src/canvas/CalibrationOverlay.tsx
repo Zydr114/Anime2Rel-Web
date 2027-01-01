@@ -159,7 +159,7 @@ export function CalibrationOverlay({ view, viewport, guideOnly = false }: Calibr
   const bgDepth = getDepthResult(bg.id)
   const info = characterInfo(doc)
 
-  const defaultAnchorDoc = doc.character ? characterGround(doc, bg, info?.bbox) : { x: bg.width * 0.5, y: bg.height * 0.78 }
+  const defaultAnchorDoc = doc.character ? characterGround(doc, bg, info?.bbox, bgDepth) : { x: bg.width * 0.5, y: bg.height * 0.78 }
   const activeAnchorDoc =
     !guideOnly && guideAnchorUv && guideAnchorUv.bgId === bg.id
       ? { x: guideAnchorUv.uv.x * bg.width, y: guideAnchorUv.uv.y * bg.height }

@@ -283,7 +283,7 @@ export interface GravityPoseEstimate {
  * 3. 在水平面投票与墙面正交投票上执行稳健均值漂移聚类，再对高置信竖直墙面做一步正交化精修，
  *    使无地面的街景仰拍、室内墙角与普通地面照片都能高精度恢复 pitch 与 roll。
  */
-export function estimateGravityPose(depth: DepthResult | undefined): GravityPoseEstimate {
+export function estimateGravityPose(depth: Pick<DepthResult, 'guideSize' | 'normalSource' | 'normal' | 'sky'> | undefined): GravityPoseEstimate {
   if (!depth || depth.normalSource !== 'model') return { pitch: 0, roll: 0, confidence: 0, source: 'none' }
   const { width, height } = depth.guideSize
   const total = width * height

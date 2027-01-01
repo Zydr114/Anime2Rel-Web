@@ -11,6 +11,7 @@ import { quantiles, resizeBilinear } from '@/algo/raster'
 import type { Vec3 } from '@/algo/sh'
 import { DEFAULT_NORMAL_OPTIONS, depthToNormals, packNormals } from '@/algo/normals'
 import { contactAnchor, detectFootContacts } from '@/fusion/contacts'
+import { figurePatches } from '@/fusion/influence'
 import type { DepthEditRaster } from '@/fusion/depthEdit'
 import { estimateForeground } from '@/fusion/matte'
 import { characterNormals, rimMap } from '@/fusion/normals'
@@ -180,7 +181,7 @@ function characterGeometry(alpha: Float32Array, width: number, height: number): 
   const cut = geometry.bbox.y1 >= CUT_EDGE && geometry.bottomCoverage > CUT_COVERAGE
   const contacts = cut ? [] : detectFootContacts(alpha, width, height, geometry.bbox)
   const bbox = { ...geometry.bbox, anchor: contactAnchor(contacts) }
-  return { bbox, contacts, cut, rows: geometry.rows, rowSpan: [0, 1] }
+  return { bbox, contacts, patches: figurePatches(alpha, width, height), cut, rows: geometry.rows, rowSpan: [0, 1] }
 }
 
 function readCharacter({ id, bitmap }: CharacterInput): Character {
@@ -312,12 +313,13 @@ const api: FusionWorkerApi = {
       alpha[i] = sampleBilinear(ch.alpha, ch.width, ch.height, u, v)
     })
     const g = opaqueGeometry(alpha, width, height)
-    if (!g) return { bbox: box, rows: emptyRows(), rowSpan: [box.y0, box.y1] }
+    if (!g) return { bbox: box, rows: emptyRows(), rowSpan: [box.y0, box.y1], patches: [] }
     const sx = box.x1 - box.x0
     const sy = box.y1 - box.y0
     const rows = g.rows.map((x) => (x < 0 ? x : box.x0 + x * sx))
     return {
       bbox: { x0: box.x0 + g.bbox.x0 * sx, y0: box.y0 + g.bbox.y0 * sy, x1: box.x0 + g.bbox.x1 * sx, y1: box.y0 + g.bbox.y1 * sy },
+      patches: figurePatches(alpha, width, height, box),
       rows,
       rowSpan: [box.y0, box.y1],
     }

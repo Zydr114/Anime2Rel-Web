@@ -109,7 +109,7 @@ export function dragWorldGround(target: Vec3, height: number, drag: SnapGesture)
     if (projected) placeAt(projected.point, doc.background.width * 0.015, drag)
     return
   }
-  const result = characterPlacementFromWorldGround(doc, target, height, characterInfo(doc)?.bbox)
+  const result = characterPlacementFromWorldGround(doc, target, height, characterInfo(doc)?.bbox, getDepthResult(doc.background.id))
   if (!result) return
   const { depthMeters, ...transform } = result
   app.update((d) => ({

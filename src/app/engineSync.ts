@@ -18,6 +18,7 @@ import { maskParams } from '@/grade/mask'
 import { currentBrushMasks } from '@/grade/maskBrush'
 import { gradeParams } from '@/grade/params'
 import { postParams } from '@/grade/post'
+import { daylightFor } from '@/fusion/daylight'
 import { computeBallPreview } from '@/lighting/preview'
 import { depthDisplayIsLog, depthScaleFor, isMetricDepth, sceneRangeMeters } from '@/spatial/depthScale'
 import { getDepthResult, useDepth, type DebugView } from '@/state/depth'
@@ -45,6 +46,8 @@ function syncAll(engine: Engine): void {
   engine.setCharacterNormals(currentNormals(doc))
   engine.setCharacterMatte(currentMatte(doc))
   engine.setFusion(currentFusionParams(doc))
+  const analysis = getAnalysis(doc.background?.id)
+  engine.setSunField(analysis?.sunField, analysis?.transport, doc.fusion.backgroundRelight.puddles ? analysis?.puddles : undefined)
   engine.setBackgroundRelight(currentBackgroundRelightParams(doc))
   engine.setFocus(currentFocusParams(doc))
   engine.setOcclusionRegions(currentRegionMask(doc))
@@ -55,14 +58,13 @@ function syncAll(engine: Engine): void {
   engine.setBrushMasks(currentBrushMasks(doc))
   engine.setPost(
     doc.background
-      ? postParams(doc.post, doc.lighting, doc.background, doc.scene.fovDeg, {
+      ? postParams(doc.post, daylightFor(doc.fusion.backgroundRelight, doc.lighting, doc.scene, analysis).lighting, doc.background, doc.scene.fovDeg, {
           blades: doc.focus.dof.blades,
           rotation: doc.focus.dof.rotation,
         })
       : null,
   )
 
-  const analysis = getAnalysis(doc.background?.id)
   engine.setBallPreview(
     ui.pane === 'fusion' && lightingState.showBall && ui.viewMode === 'composite'
       ? computeBallPreview(doc, analysis, bgDepth, info?.bbox)

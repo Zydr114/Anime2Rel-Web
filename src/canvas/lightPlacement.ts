@@ -5,7 +5,7 @@ import { rayToPixel, unproject, type DepthScale } from '@/algo/camera'
 import { clamp, type Point, type Size } from '@/algo/geometry'
 import { focalLength } from '@/algo/normals'
 import type { Vec3 } from '@/algo/sh'
-import { hasLightPosition, pointLightRadius, type Light } from '@/lighting/model'
+import { hasLightPosition, lightReferenceDistance, pointLightRadius, type Light } from '@/lighting/model'
 import { getLightSpec } from '@/lighting/registry'
 
 const INSIDE_MARGIN = 0.12
@@ -132,7 +132,7 @@ export function resolveLightPlacement(
       const origin = unproject(light.position, light.position.depth, doc, fovDeg, scale)
       const z0 = -origin[2]
       const minZ = Math.min(0.05, z0 * 0.5)
-      let aimDist = Math.min(Math.max(pointLightRadius(light, Math.hypot(...origin)) * 0.45, 0.35), 2.5)
+      let aimDist = Math.min(Math.max(pointLightRadius(light, lightReferenceDistance(scale)) * 0.45, 0.35), 2.5)
       // 1. 防止瞄准点越过相机近平面：沿原始三维方向缩短向量
       if (light.direction[2] > 1e-6) {
         const maxForward = Math.max((z0 - minZ) * 0.85, 0) / light.direction[2]

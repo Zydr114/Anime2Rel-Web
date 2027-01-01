@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Vec3 } from '@/algo/sh'
-import { boxSegment, extrudeCorners, lightUV, occupancyCorners, penumbraRadius, shadowMapParams, texelRay } from './shadowMap'
+import { boxSegment, extrudeCorners, lightUV, occupancyCorners, penumbraRadius, shadowMapParams, texelRay, uprightCorners } from './shadowMap'
 
 const size = { width: 1000, height: 800 }
 const focal = 900
@@ -9,6 +9,48 @@ const corners = occupancyCorners([300, 200, 700, 700], size, focal, 4.8, 5.4)
 const inside = (uvs: number) => uvs >= 0 && uvs <= 1
 
 describe('shadow map', () => {
+  it.each([-0.22, 0, 0.44, 0.76, 1.03])('透视投影的立柱可以恢复原高度和脚点，俯角 %f', (pitch) => {
+    const roll = 0.18
+    const up: Vec3 = [Math.sin(roll) * Math.cos(pitch), Math.cos(roll) * Math.cos(pitch), Math.sin(pitch)]
+    const foot: Vec3 = [0.25, -1.05, -4.6]
+    const top: Vec3 = [foot[0] + 1.74 * up[0], foot[1] + 1.74 * up[1], foot[2] + 1.74 * up[2]]
+    // 独立的正向投影。压到与脚点相同的深度再交给校正函数。
+    const flat: Vec3 = [top[0] * foot[2] / top[2], top[1] * foot[2] / top[2], foot[2]]
+    const floor = foot[0] * up[0] + foot[1] * up[1] + foot[2] * up[2]
+    const { points, tilt } = uprightCorners([foot, flat], up, floor, -foot[2])
+    expect(tilt).toBeCloseTo(up[2], 10)
+    for (let k = 0; k < 3; k++) {
+      expect(points[0][k]).toBeCloseTo(foot[k], 10)
+      expect(points[1][k]).toBeCloseTo(top[k], 10)
+    }
+  })
+
+  it('水平拍摄时保留原有立绘厚度与包围盒', () => {
+    const { tilt, points } = uprightCorners(corners, [0, 1, 0], -1.4, 5)
+    expect(tilt).toBe(0)
+    expect(points).toEqual(corners)
+  })
+
+  it('极端俯视、横滚和画外裁切共用有界斜率，仍保持画面坐标和前后深度次序', () => {
+    const up: Vec3 = [0.12, 0.2, Math.sqrt(1 - 0.12 ** 2 - 0.2 ** 2)]
+    const box = occupancyCorners([-580, -300, 975, 1410], size, 510, 3.7, 4.2)
+    const floor = -4.3
+    const planeZ = 4
+    const { tilt, points } = uprightCorners(box, up, floor, planeZ)
+    expect(tilt).toBeGreaterThan(0)
+    expect(tilt).toBeLessThan(up[2])
+    points.forEach((p, i) => {
+      const q = box[i]
+      const depth = planeZ - p[2] + q[2]
+      const height = (p[0] * up[0] + p[1] * up[1] + p[2] * up[2]) * depth / -p[2] - floor
+      expect(depth).toBeCloseTo(planeZ - height * tilt, 9)
+      expect(Math.abs(p[2] / q[2] - 1)).toBeLessThanOrEqual(2 / 3 + 1e-8)
+      expect(p[0] / p[2]).toBeCloseTo(q[0] / q[2], 9)
+      expect(p[1] / p[2]).toBeCloseTo(q[1] / q[2], 9)
+      if (i >= 4) expect(p[2] - points[i - 4][2]).toBeCloseTo(-0.5, 9)
+    })
+  })
+
   it('covers every corner of the occupied box for ortho and perspective projections', () => {
     const sun = shadowMapParams({ projection: 'ortho', vector: [0.5, 0.6, -0.62] }, corners)!
     const lamp = shadowMapParams({ projection: 'perspective', vector: [3, 2, -2] }, corners)!
@@ -123,5 +165,24 @@ describe('shadow map', () => {
     expect(penumbraRadius(p, 5, 5, 0.1)).toBe(0)
     expect(penumbraRadius(p, 6, 5, 0.1)).toBeGreaterThan(penumbraRadius(p, 5.5, 5, 0.1))
     expect(penumbraRadius(p, 4, 5, 0.1)).toBe(0)
+  })
+
+  it('leaves a transparent border for broad penumbras without moving the light-space centre', () => {
+    for (const input of [
+      { projection: 'ortho' as const, vector: [0, 0.7, 0.71] as Vec3 },
+      { projection: 'perspective' as const, vector: [-2, 3, -1] as Vec3 },
+    ]) {
+      const sharp = shadowMapParams(input, corners, 0.01)!
+      const soft = shadowMapParams(input, corners, 0.18)!
+      expect(soft.rect[2]).toBeGreaterThan(sharp.rect[2])
+      expect(soft.range).toEqual(sharp.range)
+      for (const axis of [0, 1]) {
+        expect(soft.rect[axis] + soft.rect[2] / 2).toBeCloseTo(sharp.rect[axis] + sharp.rect[2] / 2, 8)
+      }
+      for (const corner of corners) {
+        const [u, v] = lightUV(soft, corner)
+        expect(Math.min(u, v, 1 - u, 1 - v)).toBeGreaterThan(0.15)
+      }
+    }
   })
 })

@@ -5,6 +5,7 @@ import { focalLength } from '@/algo/normals'
 import type { Vec3 } from '@/algo/sh'
 import type { AnalysisResult, IlluminationGrid } from '@/analysis/protocol'
 import type { Light } from '@/lighting/model'
+import { originalSun } from './sun'
 
 /** RGB 是环境光倍率，A 是原始方向光可见度。无证据时全部为 1。 */
 export type LocalSample = [number, number, number, number]
@@ -21,12 +22,11 @@ export interface LocalLighting {
 export function photoLightIndex(analysis: AnalysisResult, enabled: readonly Light[]): number {
   const candidate = analysis.candidates[analysis.illumination?.source ?? -1]
   if (candidate?.type !== 'directional') return -1
-  return enabled.findIndex((l) => {
-    if (l.type !== 'directional' || !l.origin || l.origin.sources.join() !== candidate.sources.join()) return false
-    const [x, y, z] = l.direction
-    const d = candidate.direction
-    return x * d[0] + y * d[1] + z * d[2] > 1 - 1e-5
-  })
+  const light = originalSun(candidate, enabled)
+  if (!light) return -1
+  const [x, y, z] = light.direction
+  const d = candidate.direction
+  return x * d[0] + y * d[1] + z * d[2] > 1 - 1e-5 ? enabled.indexOf(light) : -1
 }
 
 export interface ProbeCamera {

@@ -131,7 +131,7 @@ export function cameraCorners(
   const ch = doc.character
   if (!bg || !ch) return null
   const toLayer = (p: Point) => docToLayerUV(doc.charTransform, ch, p)
-  let foot = characterGround(doc, bg, bbox)
+  let foot = characterGround(doc, bg, bbox, bgDepth)
   const w = doc.charWarp
   const perspective = hasPerspective(w) ? homography(UNIT_CORNERS, w.corners) : null
   const inverse = perspective && invertHomography(perspective)

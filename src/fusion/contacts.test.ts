@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { DepthResult } from '@/depth/protocol'
 import { applyShadowParams, createShadowUniforms } from '@/engine/shadow'
 import { characterInfo, useFusion } from '@/state/fusion'
 import { initialDoc, type DocState } from '@/state/store'
@@ -94,6 +95,41 @@ describe('foot contacts', () => {
     expect(groundUV(legacy, info.bbox)).toEqual({ u: 0.5, v: 1 })
     applyShadowParams(u, shadow(legacy)!)
     expect(u.contactSecond.value.z).toBe(0)
+  })
+
+  it('preserves a sloping heel in reflections without changing the support point or the manual override', () => {
+    const alpha = new Uint8Array(width * height)
+    for (let x = 20; x < 60; x++) {
+      const edge = 192 - Math.floor(Math.max(0, x - 24) * 0.25)
+      for (let y = 0; y < edge; y++) alpha[y * width + x] = 1
+    }
+    const detected = detectFootContacts(alpha, width, height, bounds)
+    const shoe = detected[0]
+    expect(detected.length).toBe(1)
+    expect(shoe.v).toBe(192 / height)
+    expect(shoe.sole?.[0].x).toBe(0.2)
+    expect(shoe.sole?.[2].x).toBe(0.6)
+    expect(shoe.sole![0].y).toBeGreaterThan(shoe.sole![2].y)
+    const figure = { ...info, bbox: { ...bounds, anchor: contactAnchor(detected) }, contacts: detected }
+    const bg = {
+      guideSize: { width: 4, height: 4 }, depth: new Float32Array(16).fill(0.5), metricScale: { a: 0.5, b: 0, far: 100 },
+    } as DepthResult
+    const fusion = { ...doc.fusion, influence: { ...doc.fusion.influence, reflection: 1 } }
+    const params = (d: DocState) => shadowParams({ doc: d, background: bg, ambient: undefined, info: figure })!
+    const first = params({ ...doc, fusion })
+    const arc = first.influence!.soles[0]
+    expect(first.ground).toEqual(params(doc).ground)
+    expect(arc.depth[1]).toBeGreaterThan(0)
+    const flipped = params({ ...doc, fusion, charTransform: { ...doc.charTransform, flipX: true } })
+    expect(flipped.influence!.soles[0].depth[1]).toBeCloseTo(-arc.depth[1])
+    const manual = params({ ...doc, fusion: { ...fusion, ground: { u: shoe.u, v: shoe.v } } })
+    expect(manual.influence!.soles).toEqual([])
+    const u = createShadowUniforms()
+    applyShadowParams(u, first)
+    expect(u.influence.soles[0].span.value.y).toBeGreaterThan(0)
+    applyShadowParams(u, manual)
+    expect(u.influence.soles[0].span.value.y).toBe(0)
+    expect(u.influence.soles[0].depth.value.length()).toBe(0)
   })
 
   it('skips half portraits without an override and preserves water mode', () => {

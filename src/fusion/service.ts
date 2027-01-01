@@ -14,6 +14,7 @@ import { characterInfo, useFusion } from '@/state/fusion'
 import { getAnalysis } from '@/state/lighting'
 import { useApp, type DocState } from '@/state/store'
 import { backgroundRelightParams, type BackgroundRelightParams } from './bgRelight'
+import { daylightAmbient, daylightFor } from './daylight'
 import { fusionParams, whiteAdaptation, type FusionParams } from './params'
 import { characterBox, characterDepth } from './placement'
 import type { FusionWorkerApi, MatteMap, NormalMap } from './protocol'
@@ -275,15 +276,21 @@ export function currentFusionParams(doc: DocState): FusionParams | null {
   if (!bg || !doc.character || fusion.background?.id !== bg.id || fusion.character?.id !== doc.character.id) return null
   const bbox = characterInfo(doc)?.bbox
   const box = characterBox(doc, bbox)
+  const analysis = getAnalysis(bg.id)
+  const day = daylightFor(doc.fusion.backgroundRelight, doc.lighting, doc.scene, analysis)
   return fusionParams({
     fusion: doc.fusion,
-    lighting: doc.lighting,
+    lighting: day.lighting,
     fovDeg: doc.scene.fovDeg,
     size: bg,
     background: fusion.background.info,
     stats: fusion.stats,
-    ambient: getAnalysis(bg.id)?.ambient,
-    localAnalysis: doc.automation.localLight ? getAnalysis(bg.id) : undefined,
+    ambient: daylightAmbient(analysis?.ambient, day.state),
+    photoAnalysis: analysis,
+    ground: doc.automation.localLight && analysis?.sunField
+      ? groundSampling(doc, getDepthResult(bg.id), characterInfo(doc))
+      : null,
+    localAnalysis: doc.automation.localLight ? analysis : undefined,
     dragging: !!useApp.getState().gestureBase,
     receiveShadow: doc.automation.receiveShadow && !!getDepthResult(bg.id)?.metricScale,
     center: { x: box.reduce((s, p) => s + p.x, 0) / 4, y: box.reduce((s, p) => s + p.y, 0) / 4 },
@@ -298,21 +305,17 @@ export function currentBackgroundRelightParams(doc: DocState): BackgroundRelight
   const bg = doc.background
   if (!bg) return null
   const bgDepth = getDepthResult(bg.id)
-  const bbox = characterInfo(doc)?.bbox
-  const box = doc.character ? characterBox(doc, bbox) : []
-  const center =
-    box.length === 4 ? { x: box.reduce((s, p) => s + p.x, 0) / 4, y: box.reduce((s, p) => s + p.y, 0) / 4 } : { x: bg.width / 2, y: bg.height / 2 }
-  const depth = doc.character ? characterDepth(doc, bgDepth, bbox) : 0.5
   const analysis = getAnalysis(bg.id)
+  const day = daylightFor(doc.fusion.backgroundRelight, doc.lighting, doc.scene, analysis)
   return backgroundRelightParams({
+    daylight: day.state,
     backgroundRelight: doc.fusion.backgroundRelight,
-    lighting: doc.lighting,
+    lighting: day.lighting,
     fovDeg: doc.scene.fovDeg,
     size: bg,
     ambient: analysis?.ambient,
     baselineCandidates: analysis?.candidates,
-    center,
-    depth,
+    sunSource: analysis?.sunField?.source,
     depthScale: depthScaleFor(bgDepth, doc.scene.scaleFactor),
   })
 }
@@ -322,11 +325,14 @@ export function currentShadowParams(doc: DocState): ShadowParams | null {
   const bg = doc.background
   const info = characterInfo(doc)
   if (!bg || !info) return null
+  const analysis = getAnalysis(bg.id)
+  const day = daylightFor(doc.fusion.backgroundRelight, doc.lighting, doc.scene, analysis)
   return shadowParams({
-    doc,
+    doc: day.lighting === doc.lighting ? doc : { ...doc, lighting: day.lighting },
     background: getDepthResult(bg.id),
     info,
-    ambient: getAnalysis(bg.id)?.ambient,
+    analysis,
+    ambient: daylightAmbient(analysis?.ambient, day.state),
     character: getDepthResult(doc.character?.id),
     groundColor: useFusion.getState().stats?.groundColor,
   })

@@ -2,7 +2,7 @@
  * 背景实时同步重光照的 TSL 节点：
  * - 基于原图烘焙基准 E_base 与目标光照 E_curr 的正则化比值取代（未改动分析光源恒等为 1，不二次叠加）；
  * - 暗部防噪正则化 + 自发光/过曝高光保护 + 深度边缘置信度抑制 + 保色相软高光压缩；
- * - 最多 3 盏增量/变动光源同步执行 16 步非线性分布 + IGN 蓝噪声抖动屏幕空间深度阴影（含法线斜率自适应偏置）；
+ * - 最多 3 盏增量/变动光源与立绘共用光源空间的投影图集；
  * - 物理微表面 GGX + Schlick Fresnel 增量高光与柔和间接补光。
  */
 import * as THREE from 'three/webgpu'
@@ -11,9 +11,7 @@ import {
   dot,
   float,
   Fn,
-  fract,
   If,
-  Loop,
   max,
   min,
   mix,
@@ -23,34 +21,38 @@ import {
   select,
   smoothstep,
   uniform,
-  vec2,
   vec3,
 } from 'three/tsl'
 import { BG_BASE_LIGHTS, type BackgroundRelightParams } from '@/fusion/bgRelight'
 import { FUSION_LIGHTS, type FusionLight } from '@/fusion/params'
 import { LIGHT_TYPE_TAG } from '@/lighting/model'
-import { sceneRaySample } from './depthVisibility'
+import { distantReceiver, sampleSurfaceMap, type SunMapSampling } from './sunMap'
+import { relightPlate, type PhotoSample, type SunTextures } from './sunField'
+import { applyDaylight, daylightUniforms, skyRadiance } from './daylight'
+import { sampleLevel } from './dof'
+import { shadowReceiver } from './depthVisibility'
 import { applyTaggedLightUniforms, createTaggedLightUniforms, evalTaggedLight } from './lightEval'
 import { evalSh, type FloatNode, type Vec2Node, type Vec3Node, type Vec4Node } from './nodes'
 
 const LUMA = vec3(0.2126, 0.7152, 0.0722)
-/** 背景深度感知屏幕空间阴影的非线性步进次数 */
-const BG_SHADOW_STEPS = 16
 const PI = Math.PI
 
 export interface BackgroundRelightInput {
+  photo: PhotoSample
+  sunlight: SunTextures
+  sunMap?: SunMapSampling
   /** 原始线性背景色 */
   color: Vec3Node
   /** 文档像素坐标 */
   p: Vec2Node
-  /** 输出图像像素坐标（分块导出接缝处连续），用于 IGN 蓝噪声抖动 */
+  /** 输出图像像素坐标（分块导出接缝处连续） */
   pixel: Vec2Node
   /** 整幅图像 UV（用于采样深度与法线） */
   uv: Vec2Node
   docSize: THREE.UniformNode<'vec2', THREE.Vector2>
   /** 背景边缘对齐深度 [0,1] */
   depth: FloatNode
-  /** 背景平滑深度纹理（r = 引导分辨率逆深度，g = 天空遮罩），用于无噪点深度阴影步进 */
+  /** 背景平滑深度纹理（r = 引导分辨率逆深度，g = 天空遮罩），用于校准投影接收面的位置 */
   aux: THREE.TextureNode
   /** 背景天空遮罩 [0,1] */
   sky: FloatNode
@@ -70,6 +72,11 @@ export function createBackgroundRelightNode(input: BackgroundRelightInput) {
 
   const u = {
     enabled: uniform(0),
+    daylight: daylightUniforms(),
+    recovery: uniform(0),
+    alignment: uniform(0),
+    sunIndex: uniform(-1),
+    relative: v3(),
     strength: uniform(0),
     shadow: uniform(0),
     specular: uniform(0),
@@ -88,122 +95,113 @@ export function createBackgroundRelightNode(input: BackgroundRelightInput) {
   const node = Fn(() => {
     const base = input.color
     const out = base.toVar()
-    const surfaceMask = float(1).sub(input.sky).mul(input.hasBgDepth)
+    const sky = saturate(input.sky).toVar()
+    const surfaceMask = sky.oneMinus().mul(input.hasBgDepth)
+    // 天空和表面可能各自单独执行。两者共享的几何量要在动态分支前初始化。
+    const half = input.docSize.mul(0.5)
+    const invZ = max(input.depth.mul(u.depthScale.x).add(u.depthScale.y), max(u.depthScale.z, 1e-6))
+    const z = float(1).div(invZ).toVar()
+    const ray = vec3(input.p.x.sub(half.x).div(u.focal), half.y.sub(input.p.y).div(u.focal), -1).toVar()
+    const aperture = float(0).toVar()
+    const reflection = float(0).toVar()
 
     If(u.enabled.greaterThan(0.5).and(surfaceMask.greaterThan(0.001)), () => {
-      const half = input.docSize.mul(0.5)
-      const invZ = max(input.depth.mul(u.depthScale.x).add(u.depthScale.y), max(u.depthScale.z, 1e-6))
-      const z = float(1).div(invZ)
-      const ray = vec3(input.p.x.sub(half.x).div(u.focal), half.y.sub(input.p.y).div(u.focal), -1)
-      const P = ray.mul(z)
-      const V = normalize(P.negate())
+      // TSL 按首个使用点展开共享表达式。P、N 必须在可选的追踪分支之前求值；
+      // 否则没有第二/第三盏阴影灯时，后续漫反射可能读到未写入的零向量。
+      const P = ray.mul(z).toVar()
+      const V = normalize(P.negate()).toVar()
 
       // 低置信度深度边界处法线平滑回退到朝向相机，并用 edgeTrust 抑制深度跳变边缘的假高光与亮暗镶边
       const rawN = input.normal.rgb.mul(2).sub(1)
-      const conf = saturate(input.normal.a.mul(1.5))
-      const N = normalize(mix(vec3(0, 0, 1), rawN, conf))
+      const conf = saturate(input.normal.a.mul(1.5)).toVar()
+      const N = normalize(mix(vec3(0, 0, 1), rawN, conf)).toVar()
       const edgeTrust = smoothstep(0.12, 0.65, conf)
       const baseLuma = max(dot(base, LUMA), 0.001)
 
-      // Interleaved Gradient Noise 逐像素抖动：彻底消除屏幕空间深度阴影的阶梯条纹
-      const ign = fract(float(52.9829189).mul(fract(dot(input.pixel, vec2(0.06711056, 0.00583715)))))
-
-      // 1. 为最多 3 盏增量/变动光源预先计算 16 步非线性抖动屏幕空间深度阴影
-      const traceShadowSlot = (slotIdx: FloatNode): FloatNode => {
-        const vis = float(1).toVar()
-        If(u.shadow.greaterThan(0.001).and(slotIdx.greaterThanEqual(0)), () => {
-          let sDir: Vec3Node = vec3(0, 0, 1)
-          let sDist: FloatNode = z.mul(0.45)
-          let sSoft: FloatNode = float(0.2)
-          let sDelta: FloatNode = float(0)
-          u.lights.forEach((l, i) => {
-            const match = abs(slotIdx.sub(i)).lessThan(0.5)
-            const ev = evalTaggedLight(l, P, N, V)
-            sDir = select(match, ev.dir, sDir)
-            sDist = select(match, mix(z.mul(0.42), min(ev.dist, z.mul(0.55)), ev.isLocal), sDist)
-            sSoft = select(match, l.params.x, sSoft)
-            // 独立轮廓光（typeTag === 4）不参与背景屏幕空间阴影
-            sDelta = select(match, l.deltaWeight.mul(float(1).sub(ev.isRim)), sDelta)
-          })
-
-          const ndl = dot(N, sDir)
-          If(sDelta.greaterThan(0.01).and(ndl.greaterThan(0.015)), () => {
-            // 法线斜率自适应起点偏移，防止掠射面自阴影伪影
-            const normalOffset = max(z.mul(0.008), 0.008).mul(float(1.5).sub(saturate(ndl)))
-            const P0 = P.add(N.mul(normalOffset))
-            const maxLen = max(min(sDist.mul(0.48), z.mul(0.28)), 0.06)
-            const maxThicknessZ = z.mul(0.22).clamp(0.12, 2.5)
-            const slopeScale = min(float(1).div(max(ndl, 0.18)), 3.0)
-            const occ = float(0).toVar()
-
-            Loop(BG_SHADOW_STEPS, ({ i }) => {
-              // 非线性步进（近密远疏），兼顾紧贴物体的接触阴影与中远距离投影
-              const s = float(i).add(0.15).add(ign.mul(0.85)).div(BG_SHADOW_STEPS)
-              const t = pow(s, 1.45).mul(maxLen)
-              const Q = P0.add(sDir.mul(t))
-              const qz = Q.z.negate()
-              If(qz.greaterThan(1e-3), () => {
-                const { gap: dz, confidence } = sceneRaySample(Q, u.focal, input.docSize, u.depthScale, input.aux)
-                const biasZ = max(qz.mul(0.012), 0.012).mul(slopeScale)
-                const penumbraEnd = biasZ.mul(float(2.4).add(sSoft.mul(2.2)))
-                const hit = smoothstep(biasZ, penumbraEnd, dz)
-                  .mul(float(1).sub(smoothstep(maxThicknessZ.mul(0.55), maxThicknessZ, dz)))
-                  .mul(confidence)
-                const fade = float(1).sub(s.mul(0.45))
-                occ.assign(max(occ, hit.mul(fade)))
-              })
-            })
-            vis.assign(float(1).sub(occ.mul(u.shadow).mul(sDelta).mul(mix(1.0, 0.68, sSoft))))
-          })
-        })
-        return vis
-      }
-
-      const vis0 = traceShadowSlot(u.shadowIndices.x)
-      const vis1 = traceShadowSlot(u.shadowIndices.y)
-      const vis2 = traceShadowSlot(u.shadowIndices.z)
+      const inverse = sampleLevel(input.aux, input.uv).r.mul(u.depthScale.x).add(u.depthScale.y)
+      const blocked = input.sunMap
+        ? sampleSurfaceMap(input.sunMap, shadowReceiver(P, inverse).toVar(), N)
+          .mul(distantReceiver(input.sunMap, input.uv, z.mul(u.depthScale.z), N, base, baseLuma))
+        : vec3(0)
 
       // 2. 计算原图烘焙基准辐照度 E_base(P, N)
       let baseIrr: Vec3Node = max(evalSh(u.baseSh, N), vec3(0))
+      let indirectBase: Vec3Node = baseIrr
       u.baseLights.forEach((b) => {
         const ev = evalTaggedLight(b, P, N, V)
         const softness = b.params.x
         const wrap = max(dot(N, ev.dir).add(softness).div(softness.add(1)), 0)
-        baseIrr = baseIrr.add(b.color.mul(ev.atten).mul(wrap))
+        const direct = b.color.mul(ev.atten).mul(wrap)
+        baseIrr = baseIrr.add(direct)
+        // 照片中只有排名第一的方向光默认启用。局部光源保持原来的差分基准。
+        indirectBase = indirectBase.add(direct.mul(ev.isLocal))
       })
+
+      // 在可见半球内，邻面吸收部分环境光、并将其自身实际受光按反照率传回。
+      // 把开放度只乘到分解出来的底图上，原照片和未分解的材质已含自身的 AO。
+      const geometry = sampleLevel(input.sunlight.geometry, input.uv)
+      const donor = sampleLevel(input.sunlight.reflectance, input.uv)
+      const donorN = geometry.rgb.mul(2).sub(1).toVar()
+      const transfer = donor.rgb.toVar()
+      If(u.daylight.window.greaterThan(0.5), () => {
+        // 低频几何给出开口范围。原分辨率下重查亮度、天光色与朝向，留下暗框及木质表面。
+        const cool = smoothstep(0.85, 1.09, base.b.div(max(base.r, 0.01)))
+        const cloud = smoothstep(0.36, 0.6, baseLuma)
+        aperture.assign(smoothstep(0.002, 0.105, donor.a).mul(smoothstep(0.12, 0.34, baseLuma)).mul(max(cool, cloud)))
+        reflection.assign(smoothstep(0.63, 0.94, dot(u.daylight.up, N))
+          .mul(smoothstep(0.15, 0.53, baseLuma)).mul(cool))
+      })
+      const ambientTransfer = vec3(1).sub(geometry.a.mul(1.02).min(0.58)).add(transfer.mul(0.38))
 
       // 3. 计算目标辐照度 E_curr(P, N)、增量柔和间接补光 E_bounce 与物理 GGX Fresnel 增量高光
       let currIrr: Vec3Node = max(evalSh(u.sh, N), vec3(0))
+      let indirectTarget: Vec3Node = currIrr
+      let daylightIrr: Vec3Node = vec3(0)
+      let primary: Vec3Node = vec3(0)
+      let incidence: FloatNode = float(0)
       let bounceIrr: Vec3Node = vec3(0)
       let specLight: Vec3Node = vec3(0)
       const ndv = max(dot(N, V), 0.001)
+      // 估计到同一片材质时，粗糙度不能跟着烘焙在照片里的明暗一起变化。
+      const coating = sampleLevel(input.sunlight.gain, input.uv).a.mul(u.recovery).mul(input.sunlight.active)
+      const surfaceRoughness = mix(smoothstep(0.3, 0.9, baseLuma).mul(0.12), float(0.195), coating)
 
       u.lights.forEach((l, i) => {
         const ev = evalTaggedLight(l, P, N, V)
         const softness = l.params.x
 
-        const vis = select(
+        const mask = select(
           abs(u.shadowIndices.x.sub(i)).lessThan(0.5),
-          vis0,
-          select(abs(u.shadowIndices.y.sub(i)).lessThan(0.5), vis1, select(abs(u.shadowIndices.z.sub(i)).lessThan(0.5), vis2, float(1))),
+          blocked.x,
+          select(abs(u.shadowIndices.y.sub(i)).lessThan(0.5), blocked.y, select(abs(u.shadowIndices.z.sub(i)).lessThan(0.5), blocked.z, float(0))),
         )
+        const vis = mask.mul(u.shadow).mul(l.deltaWeight).oneMinus()
         // ev.atten 对 rim (typeTag === 4) 恒为 0，自动跳过不污染背景比值
         const col = l.color.mul(ev.atten)
         const ndl = dot(N, ev.dir)
         const wrap = max(ndl.add(softness).div(softness.add(1)), 0)
-        currIrr = currIrr.add(col.mul(wrap).mul(vis))
+        const direct = col.mul(wrap).mul(vis)
+        currIrr = currIrr.add(direct)
+        const measured = u.sunIndex.equal(i)
+        const replay = select(measured, u.alignment, float(0))
+        primary = select(measured, direct, primary)
+        incidence = select(measured, wrap.mul(vis), incidence)
+        indirectTarget = indirectTarget.add(direct.mul(ev.isLocal))
+        daylightIrr = daylightIrr.add(select(measured, vec3(0), direct.mul(ev.isLocal.oneMinus())))
 
         // 柔和间接补光：仅对增量/新增光源生效，让局部光源与新方向光在周围墙面产生自然环境溢色
         const hemi = saturate(ndl.mul(0.35).add(0.45))
-        const bounceGain = mix(0.06, 0.14, ev.isLocal).mul(l.deltaWeight)
-        bounceIrr = bounceIrr.add(col.mul(hemi).mul(bounceGain))
+        const bounceGain = mix(0.032, 0.09, ev.isLocal).mul(hemi)
+        const incident = max(0, dot(donorN, ev.dir))
+        const reflected = transfer.mul(incident).mul(0.85).add(bounceGain)
+        bounceIrr = bounceIrr.add(col.mul(reflected).mul(l.deltaWeight).mul(replay.oneMinus()))
 
         // GGX 微表面 + Schlick Fresnel 高光：仅对增量/变动光源生效，面光源采用反射代表点 specDir
         const hVec = normalize(ev.specDir.add(V))
         const ndh = max(dot(N, hVec), 0)
         const vdh = max(dot(V, hVec), 0)
         const posNdl = max(ndl, 0.001)
-        const roughness = mix(0.24, 0.68, softness).add(smoothstep(0.3, 0.9, baseLuma).mul(0.12)).clamp(0.2, 0.82)
+        const roughness = mix(0.24, 0.68, softness).add(surfaceRoughness).clamp(0.2, 0.82)
         const a = roughness.mul(roughness)
         const a2 = a.mul(a)
         const dDenom = ndh.mul(ndh).mul(a2.sub(1)).add(1)
@@ -236,13 +234,39 @@ export function createBackgroundRelightNode(input: BackgroundRelightInput) {
       const emissive = smoothstep(0.82, 1.25, maxBase)
       const protect = float(1).sub(emissive.mul(0.85))
 
-      const mask = u.strength.mul(surfaceMask).mul(mix(0.35, 1.0, edgeTrust)).mul(protect)
-      const specMask = u.specular.mul(u.strength).mul(surfaceMask).mul(edgeTrust).mul(protect)
-      const relit = base.mul(mix(vec3(1), ratio, mask)).add(specLight.mul(specMask))
-      out.assign(max(relit, vec3(0)))
+      const fallback = mix(vec3(1), ratio, mix(0.35, 1.0, edgeTrust).mul(protect))
+      // 已分解的底图包含光照白平衡。新直射用中性照度作分母，防止暖墙反过来给
+      // 新光染上很强的蓝色；环境与局部灯仍按每通道作差，精确保留未改动的部分。
+      const ref = mix(indirectBase, vec3(dot(indirectBase, LUMA)), 0.9)
+      const plate = relightPlate(input.sunlight, input.photo, input.uv, base, {
+        ambient: min(indirectTarget.add(reg).div(indirectBase.add(reg)), vec3(6)),
+        sun: min(primary.div(ref.add(reg)), vec3(6)),
+        incidence,
+        extra: min(daylightIrr.add(bounceIrr).div(ref.add(reg)), vec3(6)),
+        ambientTransfer,
+        scattered: donor.a,
+        alignment: u.alignment,
+        relative: u.relative,
+      }, { aux: input.aux, position: P, normal: N })
+      const rebuilt = plate.weight.mul(u.recovery)
+      const combined = mix(fallback.mul(base), plate.color, rebuilt)
+      const mask = u.strength.mul(surfaceMask)
+      const changed = rebuilt.mul(u.alignment.oneMinus())
+      const specMask = u.specular.mul(mask).mul(edgeTrust).mul(mix(protect, 1, changed))
+      const relit = mix(base, combined, mask).add(specLight.mul(specMask))
+      // 保护原图曝光，只压缩相对于取样值新增加的超亮能量。
+      const peak = max(max(relit.r, relit.g), relit.b)
+      // 在恢复的材质上，不能用原片高光定义肩部拐点，否则新太阳会再次显出旧窗影。
+      const knee = max(maxBase.mul(changed.oneMinus()), 0.75)
+      const extra = max(peak.sub(knee), 0)
+      const attenuation = extra.mul(extra).div(extra.add(0.34)).div(max(peak, 1e-4))
+      out.assign(max(relit.mul(attenuation.oneMinus()), vec3(0)))
     })
 
-    return out
+    const water = input.sunlight.puddle(input.uv, base).toVar()
+    const surface = mix(out, base, water.g.mul(0.87))
+    return skyRadiance(u.daylight, base, surface, sky, ray, z, u.strength.mul(u.enabled).mul(input.hasBgDepth),
+      { aperture, reflection, water: water.g })
   })
 
   return { uniforms: u, color: node() }
@@ -262,6 +286,11 @@ export function applyBackgroundRelightParams(u: BackgroundRelightUniforms, param
   const active = allow && !!params?.enabled
   u.enabled.value = active ? 1 : 0
   if (!params) return
+  applyDaylight(u.daylight, params.daylight)
+  u.recovery.value = params.sun ? params.recovery : 0
+  u.alignment.value = params.mode === 'replace' ? params.sun?.alignment ?? 0 : 0
+  u.sunIndex.value = params.sun?.index ?? -1
+  u.relative.value.set(...(params.sun?.ratio ?? [0, 0, 0]))
   u.strength.value = params.strength
   u.shadow.value = params.shadow
   u.specular.value = params.specular

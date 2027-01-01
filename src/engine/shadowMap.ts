@@ -10,7 +10,7 @@
  * 贴图只依赖立绘、摆放和主光源，与渲染目标无关：预览、整幅导出、分块导出用同一张。
  */
 import * as THREE from 'three/webgpu'
-import { Break, Fn, If, Loop, abs, dot, float, length, log2, max, min, normalize, screenUV, select, smoothstep, step, uniform, vec2, vec3, vec4 } from 'three/tsl'
+import { Break, Fn, If, Loop, abs, dot, float, floor, fract, length, log2, max, min, normalize, screenUV, select, smoothstep, step, uniform, vec2, vec3, vec4 } from 'three/tsl'
 import type { ShadowParams } from '@/fusion/shadow'
 import { sampleLevel } from './dof'
 import { material, type FloatNode, type Vec3Node, type Vec4Node } from './nodes'
@@ -62,6 +62,8 @@ export function createShadowMapUniforms() {
     up: uniform(new THREE.Vector3(0, 1, 0)),
     /** 地面平面 dot(x, up) = floor：身体厚度按离地高度变化 */
     floor: uniform(0),
+    /** 竖直投影体的深度变化率，见 uprightCorners。 */
+    tilt: uniform(0),
   }
 }
 
@@ -94,6 +96,9 @@ export function createShadowMapPass(u: ShadowMapUniforms, placement: Placement, 
     const t0 = max(max(near.x, near.y), max(near.z, select(isPerspective, float(0), float(-1e9))))
     const t1 = min(min(far.x, far.y), far.z)
     const stepLen = max(t1.sub(t0), 0).div(SHADOW_MAP_STEPS)
+    // 相邻的 2×2 条光线分摊四个步进相位。固定在光源贴图上，分块和重复导出完全一致。
+    const parity = fract(floor(screenUV.mul(u.size)).mul(0.5)).mul(2)
+    const phase = fract(parity.x.mul(0.5).add(parity.y.mul(0.75)).add(0.125))
     // 一个纹素在光源空间中的宽度（米），灯的贴图坐标是正切，按距离换算
     const texel = u.rect.z.div(u.size)
 
@@ -101,12 +106,15 @@ export function createShadowMapPass(u: ShadowMapUniforms, placement: Placement, 
     const hit = float(0).toVar()
     If(t1.greaterThan(t0), () => {
       Loop(SHADOW_MAP_STEPS, ({ i }) => {
-        const t = t0.add(float(i).add(0.5).mul(stepLen))
+        const t = t0.add(float(i).add(phase).mul(stepLen))
         const x = origin.add(dir.mul(t))
-        // 水平向后的方向：相机到 x 的方向去掉竖直分量。先沿它把 x 移回立绘平面的距离上，取该处的立绘
-        const flat = x.sub(u.up.mul(dot(x, u.up))).add(vec3(0, 0, -1e-4))
+        // 沿地面平移并不改变离地高度，因此确定高度后能直接与倾斜截面求交。
+        const y = dot(x, u.up)
+        const lift = y.sub(u.floor)
+        const flat = x.sub(u.up.mul(y)).add(vec3(0, 0, -1e-4))
         const backward = normalize(flat)
-        const lambda = x.z.negate().sub(u.planeZ).div(max(backward.z.negate(), 0.05))
+        const depth = u.planeZ.sub(lift.mul(u.tilt))
+        const lambda = x.z.negate().sub(depth).div(max(backward.z.negate(), 0.05))
         const moved = x.sub(backward.mul(lambda))
         const dist = moved.z.negate()
         const q = vec2(pu.docSize.x.mul(0.5).add(moved.x.div(max(dist, 1e-4)).mul(u.focal)), pu.docSize.y.mul(0.5).sub(moved.y.div(max(dist, 1e-4)).mul(u.focal)))
@@ -117,13 +125,20 @@ export function createShadowMapPass(u: ShadowMapUniforms, placement: Placement, 
         const sample = sampleLevel(character, uv, log2(max(footprint.div(pu.charScale), 1)))
         const alpha = sample.a.mul(inside)
         If(alpha.greaterThan(0.02), () => {
-          // 正面在 q 的视线上、距离 front 处；x 在正面之后的水平距离
-          const front = u.planeZ.sub(reliefAt(uv, sample).sub(u.reference).mul(u.relief))
-          const behind = lambda.sub(front.sub(u.planeZ).mul(dot(moved.div(max(dist, 1e-4)), backward)))
+          // 透明边缘的深度会混入远景。仅收回低覆盖率处向后的位移，保留朝前伸出的肢体。
+          const offset = reliefAt(uv, sample).sub(u.reference).mul(u.relief)
+          const supported = max(offset, offset.mul(smoothstep(0.55, 0.98, alpha)))
+          // 让脚底落在真实接地点上，避免边缘的深度噪声把鞋与地影拉开。
+          const relief = supported.mul(smoothstep(0, u.height.mul(0.08), lift))
+          // 起伏按米沿光轴量取。先恢复实际立绘平面，再叠加起伏，避免斜视放大细碎的深度噪声。
+          const behind = lambda.add(relief.mul(dot(moved.div(max(dist, 1e-4)), backward)))
           // 前后边界按半个步长柔化，光线擦过时不会忽有忽无
           const soft = max(stepLen.mul(0.5), u.height.mul(0.005))
-          const lift = dot(x, u.up).sub(u.floor)
-          const body = max(u.body.mul(smoothstep(0, u.height.mul(LEGS), lift)), min(u.body, u.height.mul(FEET)))
+          // 以身体厚度为直径查看剪影的局部占比。手腕、发梢和裙角只挡住一部分深度。
+          const footprint = u.body.mul(u.focal).div(max(dist.mul(pu.charScale), 1e-4))
+          const fill = sampleLevel(character, uv, log2(max(footprint, 1))).a
+          const thickness = u.body.mul(fill.mul(0.83).add(0.17))
+          const body = max(thickness.mul(smoothstep(0, u.height.mul(LEGS), lift)), min(thickness, u.height.mul(FEET)))
           const within = smoothstep(soft.negate(), soft, behind).mul(float(1).sub(smoothstep(body.sub(soft), body.add(soft), behind)))
           const occ = smoothstep(0.3, 0.7, alpha).mul(within)
           If(occ.greaterThan(coverage), () => {
@@ -146,7 +161,7 @@ export function createShadowMapPass(u: ShadowMapUniforms, placement: Placement, 
  * 先在较粗的 mip 上估计遮挡点的平均距离，按它与受影点的距离定半影半径，再在相应的 mip 上取覆盖率；
  * 比遮挡点更靠近光源（s 更小）的受影点不受影响。bias 为米。
  */
-export function shadowLookup(u: ShadowMapUniforms, map: TextureNode, x: Vec3Node, bias: FloatNode): FloatNode {
+export function shadowLookup(u: ShadowMapUniforms, map: TextureNode, x: Vec3Node, bias: FloatNode, surface = false): FloatNode {
   const isPerspective = u.projection.greaterThan(0.5)
   const y = x.sub(u.light)
   const depth = max(dot(y, u.forward), 1e-6)
@@ -155,24 +170,46 @@ export function shadowLookup(u: ShadowMapUniforms, map: TextureNode, x: Vec3Node
   const s = select(isPerspective, length(y), dot(x, u.forward))
   const uv = vec2(a.sub(u.rect.x).div(u.rect.z), b.sub(u.rect.y).div(u.rect.w))
   const sn = s.sub(u.range.x).div(u.range.y)
-  const border = float(1).div(max(u.size, 1))
-  const inside = smoothstep(0, border, uv.x)
-    .mul(smoothstep(0, border, float(1).sub(uv.x)))
-    .mul(smoothstep(0, border, uv.y))
-    .mul(smoothstep(0, border, float(1).sub(uv.y)))
+  const edge = min(min(uv.x, uv.y), min(uv.x.oneMinus(), uv.y.oneMinus()))
   // 聚光灯外锥角裁剪（coneCos <= -0.99 时恒为 1）；使用真实光锥轴 coneDir 避免回退投影方向误裁锥内受影点
   const coneCosVal = dot(normalize(y), u.coneDir)
   const inCone = select(u.coneCos.greaterThan(-0.99), smoothstep(u.coneCos, min(u.coneCos.add(0.05), 1.0), coneCosVal), float(1))
   // 贴图坐标 1 对应的米数：透视投影按受影点的距离换算
-  const metres = u.rect.z.mul(select(isPerspective, s, float(1)))
+  const metres = max(u.rect.z.mul(select(isPerspective, s, float(1))), 1e-5)
 
-  const coarse = sampleLevel(map, uv, log2(max(u.height.mul(COARSE).div(metres).mul(u.size), 1)))
+  // 柔光或远墙的半影可能宽于原始剪影。按最远遮挡点估计 blocker 搜索范围，
+  // 保留光源边缘也能照到的区域，避免大半影在离轮廓约 3% 身高处切断。
+  const search = surface ? max(s.sub(u.range.x).mul(u.softness), u.height.mul(COARSE)) : u.height.mul(COARSE)
+  const coarse = sampleLevel(map, uv, log2(max(min(search.div(metres), 0.3).mul(u.size), 1)))
   const blocker0 = coarse.g.div(max(coarse.r, 1e-4)).clamp(0, 1)
   const radius = max(sn.sub(blocker0), 0).mul(u.range.y).mul(u.softness).div(metres)
-  const fine = sampleLevel(map, uv, log2(max(radius.mul(u.size), 1)))
-  const blocker = fine.g.div(max(fine.r, 1e-4)).clamp(0, 1)
   const offset = bias.div(u.range.y)
-  return fine.r.mul(smoothstep(blocker.add(offset), blocker.add(offset.mul(2)), sn)).mul(inside).mul(inCone).mul(step(1e-4, coarse.r))
+  const border = max(float(1).div(max(u.size, 1)), min(radius, 0.24))
+  const inside = smoothstep(0, border, edge)
+  const gate = inside.mul(inCone).mul(step(1e-4, coarse.r))
+  const compare = (q: Vec2Node, lod: FloatNode) => {
+    const fine = sampleLevel(map, q, lod)
+    const blocker = fine.g.div(max(fine.r, 1e-4)).clamp(0, 1)
+    return fine.r.mul(smoothstep(blocker.add(offset), blocker.add(offset.mul(2)), sn))
+  }
+  if (!surface) return gate.mul(compare(uv, log2(max(radius.mul(u.size), 1))))
+  // 轮廓附近的深度在鞋底、腿和地面间跳变，先做深度比较再平均。
+  // 以世界尺寸规定最小足迹，让接触处的步进条纹不随预览缩放而变粗。
+  return Fn(() => {
+    const result = float(0).toVar()
+    If(gate.greaterThan(0), () => {
+      const width = max(radius, max(u.height.mul(0.004).div(metres), float(1.55).div(u.size)))
+      const level = log2(max(width.mul(u.size).mul(0.68), 1))
+      const a = vec2(0.39, 0.16).mul(width)
+      const b = vec2(-0.16, 0.39).mul(width)
+      const sum = compare(uv.add(a), level).add(compare(uv.sub(a), level))
+        .add(compare(uv.add(b), level)).add(compare(uv.sub(b), level))
+      // 足迹宽于可用贴图时，固定最后一级纹理会在整个矩形里产生相同浓度。按面积衰减。
+      const coverage = min(float(0.3).div(max(radius, 1e-5)), 1)
+      result.assign(sum.mul(0.25).mul(gate).mul(coverage.mul(coverage)))
+    })
+    return result
+  })()
 }
 
 /** 立绘正面的位置（figure）总是设置，离地遮蔽与地面反光也用它；贴图边长（u.size）在渲染贴图时由引擎设置 */
@@ -185,6 +222,7 @@ export function applyShadowMapParams(u: ShadowMapUniforms, params: ShadowParams)
   u.focal.value = params.focal
   u.up.value.set(...params.normal)
   u.self.value = map?.self ?? 0
+  u.tilt.value = map?.tilt ?? 0
   u.lightIndex.value = map ? map.lightIndex : -1
   if (!map) return
   u.projection.value = map.projection === 'perspective' ? 1 : 0

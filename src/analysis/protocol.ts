@@ -1,9 +1,17 @@
 /** 光源分析（AnalysisWorker）的输入输出类型（docs/Plan.md §3.2）。 */
 import type { Size } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
+import type { WindowEvidence } from '@/depth/windowEvidence'
+import type { Puddles } from './puddles'
+import type { SunField } from './sunField'
+import type { SceneTransport } from './transport'
 
-/** A 可见光源检测、B 球谐拟合、C 轮廓法、D 天空梯度 */
-export type Estimator = 'A' | 'B' | 'C' | 'D'
+/** A 可见光源检测、B 球谐拟合、C 轮廓法、D 天空梯度、E 同材质明暗对、F 窗口天光 */
+export const ESTIMATORS = ['A', 'B', 'C', 'D', 'E', 'F'] as const
+export type Estimator = (typeof ESTIMATORS)[number]
+
+/** 原图归一化坐标。点在同一材质的两种受光状态内，明暗先后顺序不限。 */
+export type SunSamples = [{ x: number; y: number }, { x: number; y: number }]
 
 export interface LightCandidate {
   type: 'directional' | 'point'
@@ -18,6 +26,8 @@ export interface LightCandidate {
   softness: number
   confidence: number
   sources: Estimator[]
+  /** 与其他方向线索合并的 A 全部为弱、偏蓝的亮斑，不能视作可靠日盘。 */
+  weakSkySpot?: boolean
 }
 
 /** 各估计器的原始结果，供面板展示和调试 */
@@ -64,11 +74,16 @@ export interface AnalysisResult {
   /** 漫射主导（阴天） */
   diffuse: boolean
   illumination?: IlluminationGrid
+  sunField?: SunField
+  transport?: SceneTransport
+  puddles?: Puddles
   report: EstimatorReport
   ms: number
 }
 
 export interface AnalysisRequest {
+  samples?: SunSamples
+  windows?: WindowEvidence
   /** 分析分辨率的背景图（sRGB） */
   bitmap: ImageBitmap
   /** 深度结果（引导分辨率） */

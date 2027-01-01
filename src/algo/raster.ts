@@ -4,7 +4,7 @@
  * 双线性缩放（像素中心对齐，等价于 align_corners=false）。
  * 数据按行优先、通道交错存放。
  */
-export function resizeBilinear(src: Float32Array, sw: number, sh: number, dw: number, dh: number, channels = 1): Float32Array {
+export function resizeBilinear(src: Float32Array | Uint8Array, sw: number, sh: number, dw: number, dh: number, channels = 1): Float32Array {
   const out = new Float32Array(dw * dh * channels)
   const sx = sw / dw
   const sy = sh / dh

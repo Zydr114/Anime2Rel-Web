@@ -3,14 +3,15 @@
  * RGBA8 按覆盖率预乘，分别存遮挡量、相对起伏、遮挡量 × 归一化遮挡距离、覆盖率。
  */
 import * as THREE from 'three/webgpu'
-import { abs, Break, cos, dot, float, Fn, fract, If, int, log2, Loop, max, min, normalize, saturate, screenCoordinate, screenUV, sin, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl'
+import { abs, cos, float, Fn, If, log2, max, normalize, saturate, screenUV, sin, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl'
 import type { DepthScale } from '@/algo/camera'
 import { environmentShadowPlan, type ReceiverInput } from '@/fusion/environmentShadow'
-import { sceneRaySample } from './depthVisibility'
+import { traceCharacterShadow } from './depthVisibility'
 import { characterDepthNode, sampleLevel, type DofUniforms } from './dof'
 import { applyTaggedLightUniforms, createTaggedLightUniforms, evalTaggedLight } from './lightEval'
 import { material } from './nodes'
 import type { DepthNodes, Placement } from './passes'
+import type { SunMapSampling } from './sunMap'
 
 interface RenderInput extends ReceiverInput {
   scale: DepthScale
@@ -18,7 +19,7 @@ interface RenderInput extends ReceiverInput {
   version: number
 }
 
-export function createEnvironmentShadow(placement: Placement, depth: DepthNodes, character: THREE.TextureNode, dof: DofUniforms) {
+export function createEnvironmentShadow(placement: Placement, depth: DepthNodes, character: THREE.TextureNode, dof: DofUniforms, sunMap?: SunMapSampling) {
   const pu = placement.uniforms
   const u = {
     light: createTaggedLightUniforms(),
@@ -48,30 +49,23 @@ export function createEnvironmentShadow(placement: Placement, depth: DepthNodes,
       const half = pu.docSize.mul(0.5)
       const front = vec3(p.x.sub(half.x), half.y.sub(p.y), dof.focal.negate()).mul(z.div(dof.focal))
       const ev = evalTaggedLight(u.light, front, vec3(0, 0, 1), normalize(front.negate()))
-      const bias = max(z.mul(0.005), 0.006)
-      const reach = min(u.reach, ev.dist.sub(bias))
-      // 掠过一层薄几何时，轴向取样误差最多约一个步长。上限仍受相机距离约束。
-      const dz = reach.div(u.steps).mul(abs(ev.dir.z))
-      const thickness = max(bias.mul(4), u.thickness.add(dz.mul(0.6)))
-      // 固定在立绘坐标上的分层抖动，预览、镜像和导出不会逐帧换噪声。
-      const jitter = fract(float(52.9829189).mul(fract(dot(screenCoordinate.xy, vec2(0.06711056, 0.00583715)))))
-      If(reach.greaterThan(bias).and(ev.atten.greaterThan(1e-5)), () => {
-        Loop(int(u.steps), ({ i }) => {
-          const f = float(i).add(0.1).add(jitter.mul(0.8)).div(u.steps)
-          const t = f.mul(f.mul(0.45).add(0.55))
-          const q = front.add(ev.dir.mul(bias.add(reach.sub(bias).mul(t))))
-          If(q.z.greaterThanEqual(-1e-3), () => { Break() })
-          const { gap, confidence } = sceneRaySample(q, dof.focal, pu.docSize, u.scale, depth.textures.background.aux)
-          const hit = smoothstep(bias, bias.mul(2.2), gap)
-            .mul(float(1).sub(smoothstep(thickness.mul(0.48), thickness, gap)))
-            .mul(confidence)
-            .mul(float(1).sub(t.mul(0.15)))
-          If(hit.greaterThan(occ), () => {
-            occ.assign(hit)
-            blocker.assign(t)
-          })
-          If(occ.greaterThan(0.95), () => { Break() })
+      If(ev.atten.greaterThan(1e-5), () => {
+        const hit = traceCharacterShadow({
+          sunMap,
+          point: front,
+          direction: ev.dir,
+          distance: ev.dist,
+          softness: u.light.params.x,
+          focal: dof.focal,
+          docSize: pu.docSize,
+          scale: u.scale,
+          aux: depth.textures.background.aux,
+          steps: u.steps,
+          reach: u.reach,
+          thickness: u.thickness,
         })
+        occ.assign(hit.occlusion)
+        blocker.assign(hit.blocker)
       })
     })
     return vec4(occ, saturate(relief), occ.mul(blocker), 1).mul(sample.a)
@@ -102,8 +96,7 @@ export function createEnvironmentShadow(placement: Placement, depth: DepthNodes,
   })
 
   let cached = ''
-  function render(renderer: THREE.WebGPURenderer, input: RenderInput | null): void {
-    const plan = input && environmentShadowPlan(input)
+  function render(renderer: THREE.WebGPURenderer, input: RenderInput | null, plan = input && environmentShadowPlan(input)): void {
     u.lightIndex.value = plan?.lightIndex ?? -1
     if (!plan || !input) {
       if (cached) rt.setSize(1, 1)
@@ -118,7 +111,8 @@ export function createEnvironmentShadow(placement: Placement, depth: DepthNodes,
       depth.textures.background.aux.value.uuid, scale, pu.docSize.value, dof.focal.value,
       input.version, input.transform, pu.charSize.value, pu.charOffset.value, depth.uniforms.edgeAlign.value,
       dof.planeZ.value, dof.depthShift.value, dof.reliefReference.value, dof.reliefScale.value,
-      light.typeTag, light.position, light.direction, light.right, light.up, light.params.slice(1),
+      light.typeTag, light.position, light.direction, light.right, light.up, light.params,
+      sunMap?.version, sunMap?.receive.value,
       size, steps, reach, thickness, sourceLod,
     ])
     if (cached === key) return

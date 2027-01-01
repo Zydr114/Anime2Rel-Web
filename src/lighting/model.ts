@@ -1,8 +1,8 @@
 /** 文档中的光源（可撤销）：判别联合模型、类型守卫、默认值，以及由分析候选、画面位置创建光源。 */
-import { fromAngles, normalize, pixelToRay } from '@/algo/camera'
+import { fromAngles, normalize, pixelToRay, sceneDepth, type DepthScale } from '@/algo/camera'
 import type { Point, Size } from '@/algo/geometry'
 import type { Vec3 } from '@/algo/sh'
-import type { Estimator, LightCandidate } from '@/analysis/protocol'
+import type { Estimator, LightCandidate, SunSamples } from '@/analysis/protocol'
 
 export type LightType = 'directional' | 'point' | 'spot' | 'area' | 'rim'
 
@@ -27,6 +27,8 @@ export interface LightPosition {
 }
 
 export interface LightOrigin {
+  /** 原照片主方向光。旋转、排序和重新打开工程后仍可追踪。 */
+  primary?: boolean
   sources: Estimator[]
   confidence: number
 }
@@ -51,6 +53,10 @@ export interface LightBase {
 export interface DirectionalLight extends LightBase {
   type: 'directional'
   direction: Vec3
+  /** 用户明确指定了灯色，即使取色与拍摄原色相同也不跟随日落自动变色。 */
+  manualColor?: boolean
+  /** 主动选择了日照预设，按标定仰角联动天光。恢复原光时取消。 */
+  solar?: boolean
 }
 
 /** 点光源：位于文档像素与归一化逆深度处，按物理半衰半径平方反比衰减 */
@@ -120,6 +126,8 @@ export type LightPatch =
   | Partial<Omit<RimLight, 'id' | 'type'>>
 
 export interface LightingDoc {
+  /** 手动指定的同材质明暗参照，绑定本背景。 */
+  samples?: SunSamples
   lights: Light[]
   /** 环境光强度倍率 */
   ambient: number
@@ -155,6 +163,12 @@ export const hasLightPosition = (l: Light): l is PointLight | SpotLight | AreaLi
 export const hasLightDirection = (l: Light): l is DirectionalLight | SpotLight | AreaLight | RimLight => l.type !== 'point'
 export const hasLightRadius = (l: Light): l is PointLight | SpotLight | AreaLight => hasLightPosition(l)
 
+/** 固定在原相机中轴、归一化逆深度 0.5 的场景尺度。自动半径和背景
+ * 曝光参照只随场景标定变化，不随立绘位置、显隐或有无立绘而变化。 */
+export function lightReferenceDistance(scale: DepthScale): number {
+  return Math.max(sceneDepth(0.5, scale), 1e-4)
+}
+
 /** 空间光源的有效物理衰减半径（米）：优先使用光源自带半径，否则回退到场景参考距离。 */
 export function pointLightRadius(light: { radius?: number | null }, fallback: number): number {
   return light.radius != null && Number.isFinite(light.radius) && light.radius > 1e-4 ? light.radius : Math.max(fallback, 1e-4)
@@ -178,9 +192,9 @@ export function newLightId(): string {
   return `light-${++counter}`
 }
 
-function baseFields<T extends LightType>(type: T, intensity: number, softness: number): LightBase & { type: T } {
+function baseFields<T extends LightType>(type: T, intensity: number, softness: number, id = newLightId()): LightBase & { type: T } {
   return {
-    id: newLightId(),
+    id,
     type,
     enabled: true,
     color: [1, 1, 1],
@@ -191,17 +205,20 @@ function baseFields<T extends LightType>(type: T, intensity: number, softness: n
   }
 }
 
-export function lightsFromCandidates(candidates: readonly LightCandidate[], doc: Size): Light[] {
+/** reference 为 true 时只作只读曝光参照，交互中不消耗文档灯光 ID。 */
+export function lightsFromCandidates(candidates: readonly LightCandidate[], doc: Size, reference = false): Light[] {
   const firstDirectional = candidates.findIndex((c) => c.type === 'directional')
   return candidates.map((c, i): Light => {
+    const id = reference ? `reference-${i}` : undefined
     const enabled = c.type === 'directional' ? i === firstDirectional : c.confidence >= POINT_ENABLE_CONFIDENCE
     const origin: LightOrigin = { sources: c.sources, confidence: c.confidence }
+    if (c.type === 'directional') origin.primary = i === firstDirectional
     if (c.type === 'point') {
       const position: LightPosition = c.position
         ? { x: c.position.u * doc.width, y: c.position.v * doc.height, depth: c.position.depth }
         : { x: doc.width / 2, y: doc.height / 2, depth: 0.5 }
       return {
-        ...baseFields('point', c.intensity, c.softness),
+        ...baseFields('point', c.intensity, c.softness, id),
         enabled,
         position,
         radius: null,
@@ -210,7 +227,7 @@ export function lightsFromCandidates(candidates: readonly LightCandidate[], doc:
       }
     }
     return {
-      ...baseFields('directional', c.intensity, c.softness),
+      ...baseFields('directional', c.intensity, c.softness, id),
       enabled,
       direction: c.direction,
       color: c.color,

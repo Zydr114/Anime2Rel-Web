@@ -9,7 +9,7 @@ import type { Vec3 } from '@/algo/sh'
 import type { DepthResult } from '@/depth/protocol'
 import { characterBox, characterDepth, characterGround, characterHeight } from '@/fusion/placement'
 import type { CharacterInfo } from '@/fusion/protocol'
-import { areaLightBasis, hasLightPosition, MAX_LIGHT_DEPTH, pointLightRadius, type LightType } from '@/lighting/model'
+import { areaLightBasis, hasLightPosition, MAX_LIGHT_DEPTH, lightReferenceDistance, pointLightRadius, type LightType } from '@/lighting/model'
 import { cameraFocal, type SceneSpatialDoc } from '@/spatial/camera'
 import { characterHeightMeters, MAX_CHAR_METERS, MIN_CHAR_METERS } from '@/spatial/character'
 import { depthScaleFor, depthShiftFor, sceneRangeMeters } from '@/spatial/depthScale'
@@ -100,6 +100,7 @@ export function characterPlacementFromWorldGround(
   worldGround: Vec3,
   heightMeters: number,
   bbox: CharacterInfo['bbox'] | undefined,
+  depth?: DepthResult,
 ): { x: number; y: number; scale: number; depthMeters: number } | null {
   const bg = doc.background
   const ch = doc.character
@@ -111,7 +112,7 @@ export function characterPlacementFromWorldGround(
   const boxHeightRatio = bbox ? Math.max(0.05, bbox.y1 - bbox.y0) : 1
   const targetHeightPx = (heightMeters * f) / zMeters
   const nextScale = clamp(targetHeightPx / Math.max(1, ch.height * boxHeightRatio), 0.04, 8)
-  const prevGround = characterGround(doc, bg, bbox)
+  const prevGround = characterGround(doc, bg, bbox, depth)
   const offsetX = (doc.charTransform.x - prevGround.x) * (nextScale / Math.max(doc.charTransform.scale, 1e-4))
   const offsetY = (doc.charTransform.y - prevGround.y) * (nextScale / Math.max(doc.charTransform.scale, 1e-4))
   return {
@@ -134,7 +135,7 @@ export function buildSceneLayout(doc: DocState, depth: DepthResult | undefined, 
   if (doc.character) {
     const plane = characterDepth(doc, depth, bbox)
     const depthMeters = sceneDepth(plane, scale)
-    const groundDoc = characterGround(doc, bg, bbox)
+    const groundDoc = characterGround(doc, bg, bbox, depth)
     const groundWorld = docToWorld(doc.scene, bg, groundDoc, depthMeters)
     const heightMeters = characterHeightMeters(characterHeight(doc, bbox), depthMeters, bg, doc.scene)
     character = {
@@ -163,7 +164,7 @@ export function buildSceneLayout(doc: DocState, depth: DepthResult | undefined, 
     if (hasLightPosition(l)) {
       const z = sceneDepth(l.position.depth, scale)
       const position = docToWorld(doc.scene, bg, l.position, z)
-      const radius = pointLightRadius(l, centerZ)
+      const radius = pointLightRadius(l, lightReferenceDistance(scale))
       if (l.type === 'spot') {
         return {
           id: l.id,

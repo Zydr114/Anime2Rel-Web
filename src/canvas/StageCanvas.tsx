@@ -358,7 +358,7 @@ export function StageCanvas() {
     const box = characterBox(doc, info?.bbox)
     if (box.length !== 4) return null
     const scrBox = box.map((p) => docToScreen(view, p))
-    const ground = docToScreen(view, characterGround(doc, doc.background, info?.bbox))
+    const ground = docToScreen(view, characterGround(doc, doc.background, info?.bbox, bgDepth))
     const center = docToScreen(view, { x: doc.charTransform.x, y: doc.charTransform.y })
     const xs = scrBox.map((p) => p.x)
     const ys = scrBox.map((p) => p.y)
@@ -773,7 +773,7 @@ export function StageCanvas() {
       const st = useApp.getState()
       const dx = docPt.x - drag.lastDoc.x
       const dy = docPt.y - drag.lastDoc.y
-      const prevGround = characterGround(st.doc, doc.background, characterInfo(st.doc)?.bbox)
+      const prevGround = characterGround(st.doc, doc.background, characterInfo(st.doc)?.bbox, bgDepth)
       const nextX = st.doc.charTransform.x + dx
       const nextY = st.doc.charTransform.y + dy
       const nextGround = { x: prevGround.x + dx, y: prevGround.y + dy }

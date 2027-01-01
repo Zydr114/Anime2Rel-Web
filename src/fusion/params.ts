@@ -14,6 +14,8 @@ import type { AnalysisResult } from '@/analysis/protocol'
 import {
   areaLightBasis,
   LIGHT_TYPE_TAG,
+  lightReferenceDistance,
+  lightsFromCandidates,
   pointLightRadius,
   type Light,
   type LightingDoc,
@@ -23,6 +25,8 @@ import { RELIGHT_STYLES, type FusionDoc, type RelightStyle } from './model'
 import { sampleCharacterLight, type LocalLighting } from './localLighting'
 import type { BackgroundInfo, FusionStats } from './protocol'
 import type { LabStats } from './stats'
+import type { GroundSampling } from './grounding'
+import { photoSun } from './sun'
 
 /** 与 src/engine/passes.ts 的 PREVIEW_LIGHTS 一致 */
 export const FUSION_LIGHTS = 8
@@ -226,6 +230,15 @@ export interface FusionParams {
   skinProtect: number
 
   // 重光照
+  sceneExposure: boolean
+  surfaceLight: {
+    bounds: [number, number, number, number]
+    depth: number
+    focal: number
+    scale: DepthScale
+    strength: number
+  } | null
+  measured: { ground: GroundSampling; index: number; direction: Vec3; energy: number } | null
   relight: number
   style: number
   cel: { threshold: number; softness: number }
@@ -277,6 +290,9 @@ export interface FusionInputs {
   stats: FusionStats | null
   /** 分析得到的环境光；未分析时为 undefined */
   ambient: ArrayLike<number> | undefined
+  /** 原始光源和 SH 用于稳定曝光，与局部照明开关独立。 */
+  photoAnalysis?: AnalysisResult
+  ground?: GroundSampling | null
   /** 仅开启空间光照时传入 */
   localAnalysis?: AnalysisResult
   dragging?: boolean
@@ -501,11 +517,19 @@ export function fusionParams(input: FusionInputs): FusionParams {
   // 颜色匹配
   const cat = whiteAdaptation(cm, background?.whitePoint ?? [1, 1, 1])
   // 局部受光已反映明暗变化，影调中间调向全景回收，避免因脚下的色块再把整个人压暗。
-  const sceneMid = input.localAnalysis?.illumination?.midtone
-  const toneTarget = local && localLighting && sceneMid !== undefined
+  const fixedTone = rl.sceneExposure && input.photoAnalysis
+  const sceneMid = (fixedTone || input.localAnalysis)?.illumination?.midtone
+  const toneTarget = local && (localLighting || fixedTone) && sceneMid !== undefined
     ? { ...local, quantiles: local.quantiles.map((q) => q + (sceneMid - local.quantiles[1]) * rl.strength) as Vec3 }
     : local
-  const tone = hasStats && toneTarget ? toneCurve(character, toneTarget, cm.tone) : monotoneCurve([0, 0.5, 1], [0, 0.5, 1])
+  let tone = hasStats && toneTarget ? toneCurve(character, toneTarget, cm.tone) : monotoneCurve([0, 0.5, 1], [0, 0.5, 1])
+  // 对建筑白墙、亮天空等高调参照，保留立绘原有的白色层次，给后面的直射光留出余量。
+  if (input.photoAnalysis && rl.sceneExposure && hasStats && cm.tone > 0 && rl.strength > 0) {
+    const middle = Math.min(tone.ys[1], tone.xs[1] + 0.045)
+    const black = Math.min(tone.ys[0], tone.xs[0] + 0.022, middle - 0.001)
+    const peak = Math.max(middle + 0.04, Math.max(0.91, tone.xs[2]))
+    tone = monotoneCurve(tone.xs, [black, middle, Math.min(peak, tone.ys[2])])
+  }
   // 影调变化时色度随明度等比缩放，这里按中位数的变化预估缩放后的立绘色度
   const lRatio = hasStats ? tone.ys[1] / Math.max(tone.xs[1], 1e-3) : 1
   const chromaRatio = hasStats && character.chromaP90 > 1e-3 ? local.chromaP90 / (character.chromaP90 * lRatio) : 1
@@ -515,7 +539,7 @@ export function fusionParams(input: FusionInputs): FusionParams {
   // 光源：相机空间中立绘中心的位置
   const scale = input.depthScale
   const at = unproject(input.center, input.depth, size, fovDeg, scale)
-  const referenceDistance = Math.hypot(...at)
+  const referenceDistance = lightReferenceDistance(scale)
   const useReceiver = input.receiveShadow && enabled.some((l) => l.type !== 'rim' && l.intensity * luminance(l.color) > 1e-6)
   const visibility = !input.localAnalysis && !useReceiver && stats && background
     ? clamp(Math.sqrt(luminance(stats.localColor) / Math.max(luminance(background.meanColor), 1e-4)), ...VISIBILITY)
@@ -524,7 +548,17 @@ export function fusionParams(input: FusionInputs): FusionParams {
   const ambient = Float64Array.from(input.ambient ?? new Array<number>(27).fill(0), (v) => v * lighting.ambient)
 
   const D = sceneDepth(input.depth, scale)
-  const planeK = D / focalLength(size.width, size.height, fovDeg)
+  const focal = focalLength(size.width, size.height, fovDeg)
+  const planeK = D / focal
+  let surfaceLight: FusionParams['surfaceLight'] = null
+  if (input.localAnalysis && input.box && rl.surfaceLight && rl.strength > 0) {
+    const xs = input.box.map((p) => p.x), ys = input.box.map((p) => p.y)
+    const x = Math.min(...xs), y = Math.min(...ys)
+    surfaceLight = {
+      bounds: [x, y, Math.max(1, Math.max(...xs) - x), Math.max(1, Math.max(...ys) - y)],
+      depth: D, focal, scale, strength: rl.surfaceLight,
+    }
+  }
   const toPlane = (p: Point): [number, number] => [(p.x - size.width * 0.5) * planeK, (size.height * 0.5 - p.y) * planeK]
   const makeQuad = (c0: [number, number], c1: [number, number], c3: [number, number]): PlaneQuad => {
     const ux = c1[0] - c0[0]
@@ -551,7 +585,38 @@ export function fusionParams(input: FusionInputs): FusionParams {
   const cel = { threshold: rl.celThreshold, softness: rl.celSoftness }
   const hasDiffuseLights = lights.some((l) => l.typeTag !== LIGHT_TYPE_TAG.rim && luminance(l.color) > 1e-6)
   const refSamples = lights.map((l) => ({ ...referenceFusionLight(l, at, charQuad), softness: l.params[0] }))
-  const reference = hemisphereReference(ambient, refSamples, rl.style, cel)
+  // 不能把当前光强或颜色归一化掉。参照只取拍摄时原有并启用的光，独立补光、开关、
+  // 转向、人物进入阴影都只改变分子。未完成分析或旧工程沿用即时半球平均。
+  const analysis = input.photoAnalysis
+  let sceneExposure = false
+  let reference = hemisphereReference(ambient, refSamples, rl.style, cel)
+  if (rl.sceneExposure && analysis) {
+    const baseLights = lightsFromCandidates(analysis.candidates, size, true)
+      .filter((l) => l.enabled)
+      .map((l) => packFusionLight(l, size, fovDeg, scale, referenceDistance, 1))
+      .map((l) => ({ ...referenceFusionLight(l, at, charQuad), softness: l.params[0] }))
+    const baseline = Float64Array.from(analysis.ambient)
+    const captured = hemisphereReference(baseline, baseLights, rl.style, cel)
+    // 逆光照片里正面半球看不到主光。曝光仍由整个世界决定，否则仅仅把太阳
+    // 转到镜头一侧就可能使人物跃升数档。全方向 Lambert 余弦均值为 1/4。
+    if (analysis.sunField) {
+      const source = analysis.candidates[analysis.sunField.source]
+      if (source) for (let c = 0; c < 3; c++) {
+        const isotropic = baseline[c] * 0.282095 + source.color[c] * source.intensity * 0.25
+        captured[c] = Math.max(captured[c], isotropic)
+      }
+    }
+    if (luminance(captured) > 0.006) {
+      const neutral = luminance(captured)
+      reference = captured.map((v) => 0.76 * v + 0.24 * neutral) as Vec3
+      sceneExposure = true
+    }
+  }
+  const source = input.localAnalysis?.candidates[input.localAnalysis.sunField?.source ?? -1]
+  const sun = source && photoSun(source, lighting.lights)
+  const measured = sun && sun.characterIndex >= 0 && (sun.alignment > 0 || sun.projection > 0) && input.ground
+    ? { ground: input.ground, index: sun.characterIndex, direction: sun.current, energy: Math.min(1, luminance(sun.ratio) * 2) }
+    : null
   const refLuma = luminance(reference)
   // 「是否启用重光照」与「归一化分母正则化」分离：保留面积积分并用平滑正则化避免零照度发散或阈值硬切换跳变
   const lit = refLuma > 1e-4 || hasDiffuseLights
@@ -573,6 +638,9 @@ export function fusionParams(input: FusionInputs): FusionParams {
     tintL: hasStats ? Math.max(local.quantiles[1], 0.2) : 0.5,
     skinProtect: cm.skinProtect ? 1 : 0,
 
+    sceneExposure,
+    surfaceLight,
+    measured,
     relight: lit ? rl.strength : 0,
     style: RELIGHT_STYLES.indexOf(rl.style),
     cel,

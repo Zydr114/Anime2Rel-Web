@@ -112,6 +112,7 @@ describe('spatial illumination', () => {
     const doc = createInitialDoc()
     doc.background = { ...size, name: 'bg', id: 'bg', sourceWidth: 240, sourceHeight: 240, hasTransparency: false }
     doc.lighting.lights = [...lightsFromCandidates(photo.candidates, size), newDirectionalLight(0.6)]
+    doc.automation.localLight = false
     const baseline = computeBallPreview(doc, photo, undefined)!
     doc.automation.localLight = true
     const ball = computeBallPreview(doc, photo, undefined)!

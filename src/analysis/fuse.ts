@@ -31,6 +31,8 @@ export const SKY_LIGHT_DIRECTION = normalize([0, 1, 0.25])
 
 export interface FuseInput {
   scene: Scene
+  /** 根据原始深度独立估计的重力轴。仅用于排除地平线以下的“日盘”。 */
+  up?: Vec3
   visible: VisibleLight[]
   shading: ShadingEstimate | null
   contour: ContourEstimate | null
@@ -113,6 +115,9 @@ function clusterToCandidate(c: Cluster): LightCandidate {
   const colored = c.members.filter((m) => m.color)
   const color = colored.length ? normalizeColor([0, 1, 2].map((k) => colored.reduce((s, m) => s + m.color![k] * m.confidence, 0))) : ([1, 1, 1] as Vec3)
   const lead = c.members[0]
+  const spots = c.members.filter((m) => m.source === 'A')
+  const weakSkySpot = spots.length > 0 && spots.length < c.members.length && spots.every(({ confidence, color }) =>
+    confidence < 0.75 && color && color[0] < 0.77 * Math.max(color[1], color[2]))
   return {
     type: 'directional',
     direction: normalize(c.sum),
@@ -121,6 +126,7 @@ function clusterToCandidate(c: Cluster): LightCandidate {
     intensity: 0,
     softness: lead.softness,
     confidence,
+    ...(weakSkySpot ? { weakSkySpot: true } : {}),
     sources: [...new Set(c.members.map((m) => m.source))].sort(),
   }
 }
@@ -141,6 +147,10 @@ export function fuse(input: FuseInput): FuseOutput {
   for (const v of visible) {
     if (v.inSky) {
       const direction = pixelToRay({ x: v.x, y: v.y }, size, scene.fovDeg)
+      // 相机俯拍时远方水面的高光也可能通过深度的天空检验。用独立地平线排除，
+      // 保留约 1.5° 的姿态误差带。没有实测天光或可靠重力轴时沿用原有估计。
+      const up = input.up
+      if (up && sky.fraction >= 0.01 && direction[0] * up[0] + direction[1] * up[1] + direction[2] * up[2] < -0.026) continue
       directional.push({ direction, confidence: v.confidence, weight: 3, color: v.color, softness: 0.1, source: 'A' })
     } else {
       points.push({
@@ -167,7 +177,7 @@ export function fuse(input: FuseInput): FuseOutput {
     .filter((c) => c.confidence >= (c.sources.some((s) => s === 'A' || s === 'B') ? MIN_CONFIDENCE : MIN_PLANAR_CONFIDENCE))
 
   // 阴天判定
-  const sunVisible = visible.some((v) => v.inSky)
+  const sunVisible = directional.some((v) => v.source === 'A')
   const directionality = shading ? shading.directionality : 1
   const overcast = ramp(sky.fraction, 0.03, 0.15) * ramp(sky.luma, 0.04, 0.1) * ramp(sky.variation, 0.35, 0.15) * ramp(contrast, 7, 3.5) * ramp(directionality, 0.5, 0.25)
   const diffuse = !sunVisible && overcast >= 0.5
@@ -187,6 +197,15 @@ export function fuse(input: FuseInput): FuseOutput {
   }
   for (const c of candidates) c.intensity = intensityOf(c)
 
+  // 高亮云块常同时过曝且有很强的蓝色外环。只有在形体、轮廓或天光梯度
+  // 至少两路独立方向证据一致时才下调这类孤立亮斑，保留真实可见的日盘。
+  if (!diffuse && sky.fraction > 0.015 && candidates.some((c) => c.sources.length >= 2 && !c.sources.includes('A'))) {
+    for (const c of candidates) {
+      if (c.sources.join() === 'A' && c.color[0] < 0.77 * c.color[2] && c.confidence < 0.9) c.confidence *= 0.45
+    }
+    // 日间的局部高亮表面仍列在面板里，但低置信度项不自动当成灯具点亮。
+    for (const p of points) if (p.confidence < 0.65 && sky.luma > 0.12) p.confidence *= 0.6
+  }
   const all = [...candidates, ...points].sort((a, b) => b.confidence - a.confidence).slice(0, MAX_CANDIDATES)
   const main = all.find((c) => c.type === 'directional')
   const ambient = constantSh(shading && main ? shading.fitLight(main.direction, main.softness, main.color).ambient : fallback)

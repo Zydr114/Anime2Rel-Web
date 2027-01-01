@@ -31,6 +31,10 @@ export interface FusionDoc {
   }
   relight: {
     style: RelightStyle
+    /** 使用拍摄时的曝光基准，让角色与背景同步明暗。 */
+    sceneExposure?: boolean
+    /** 随实景受光变化的近场遮蔽与颜色反射。 */
+    surfaceLight?: number
     strength: number
     /** 赛璐璐：明暗分界（n·L）与过渡宽度 */
     celThreshold: number
@@ -84,10 +88,28 @@ export interface FusionDoc {
     bounce: number
     bounceRange: number
   }
+  /** 角色 → 场景。与作用在角色上的 grounding 分开，两个方向可以单独调整。 */
+  influence: {
+    occlusion: number
+    bounce: number
+    /** 非水体地面的反射强度及粗糙度，材质由用户指定。 */
+    reflection: number
+    roughness: number
+    /** 仅隐藏摄像机直接看见的角色，投影与二次光路照常渲染、导出。 */
+    hideCharacter: boolean
+  }
   /** 背景同步重光照：使用与立绘相同的光源，按背景深度与重建法线实时重打光 */
   backgroundRelight: {
     enabled: boolean
     mode: BackgroundRelightMode
+    /** 照片原光分解的权重，0 时使用纯几何基准。 */
+    recovery?: number
+    /** 基于真实地平线仰角的日色、天空和环境联动。 */
+    daylight?: number
+    /** 画外遮挡与受光面的估计间距倍率。0 关闭重投影。 */
+    parallax?: number
+    /** 有积水证据时，限制地面倒影范围并使天空的倒影跟随日照。 */
+    puddles?: boolean
     /** 重光照强度 [0,1] */
     strength: number
     /** 深度感知阴影强度 [0,1] */
@@ -99,20 +121,21 @@ export interface FusionDoc {
   depthMeters: number | null
   /** 拖动立绘时是否按背景真实深度自动透视缩放 */
   autoDepthScale: boolean
-  /** 接地点（立绘 UV，左上角为原点）；null 为自动，取不透明区域包围盒底边的中点 */
+  /** 接地点（立绘 UV，左上角为原点）。自动时优先取着地轮廓，否则回退到包围盒底边中点。 */
   ground: { u: number; v: number } | null
 }
 
-export type FusionSection = 'colorMatch' | 'relight' | 'normals' | 'edge' | 'shadow' | 'grounding' | 'backgroundRelight'
+export type FusionSection = 'colorMatch' | 'relight' | 'normals' | 'edge' | 'shadow' | 'grounding' | 'influence' | 'backgroundRelight'
 
 export const DEFAULT_FUSION: FusionDoc = {
   colorMatch: { whiteBalance: 0.7, tone: 0.4, chroma: 0.3, saturation: 0.3, skinProtect: true },
-  relight: { style: 'realistic', strength: 0.6, celThreshold: 0.1, celSoftness: 0.05, rim: 0.6, specular: 0 },
+  relight: { style: 'realistic', sceneExposure: true, surfaceLight: 0.78, strength: 0.82, celThreshold: 0.1, celSoftness: 0.05, rim: 0.6, specular: 0 },
   normals: { ...DEFAULT_NORMAL_WEIGHTS, inflateRadius: DEFAULT_INFLATE_RADIUS },
   edge: { lightWrap: 0.15, wrapRadius: 0.008, feather: 0.5, noise: 1, decontaminate: true, shrink: 0 },
-  shadow: { contact: 0.5, contactSize: 1, contactSoftness: 0.6, cast: 0.6, castSoftness: 0.3, mode: 'plane', self: 0, bodyDepth: 0.15 },
+  shadow: { contact: 0.72, contactSize: 1, contactSoftness: 0.6, cast: 0.9, castSoftness: 0.17, mode: 'surface', self: 0, bodyDepth: 0.11 },
   grounding: { occlusion: 0, occlusionRange: 0.25, bounce: 0, bounceRange: 0.3 },
-  backgroundRelight: { enabled: true, mode: 'replace', strength: 0.6, shadow: 0.45, specular: 0.2 },
+  influence: { occlusion: 0.55, bounce: 0.5, reflection: 0, roughness: 0.35, hideCharacter: false },
+  backgroundRelight: { enabled: true, mode: 'replace', strength: 1, shadow: 0.9, specular: 0.14, recovery: 1, daylight: 1, parallax: 1, puddles: true },
   depthMeters: null,
   autoDepthScale: true,
   ground: null,

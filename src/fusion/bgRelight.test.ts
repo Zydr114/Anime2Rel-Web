@@ -40,6 +40,20 @@ describe('backgroundRelightParams', () => {
     sources: ['B'],
   }
 
+  it('自动半径在前景和背景间共享，移动角色只改变其入射方向和距离衰减', () => {
+    const p = { x: 380, y: 110, depth: 0.44 }
+    const lights = [newPointLight(p), newSpotLight(p, [0, -1, 0]), newAreaLight(p, [0, -1, 0])]
+    const input = { lighting: { ...DEFAULT_LIGHTING, lights }, size, fovDeg: 65, depthScale: PSEUDO_SCALE, ambient: makeAmbient() }
+    const world = backgroundRelightParams({ ...input, backgroundRelight: DEFAULT_FUSION.backgroundRelight })
+    const foreground = (x: number, depth: number) => fusionParams({
+      ...input, fusion: DEFAULT_FUSION, center: { x, y: 240 }, depth, stats: null, background: null,
+    })
+    const distance = world.referenceDistance
+    for (const surface of [world, foreground(125, 0.75), foreground(815, 0.2)]) {
+      expect(surface.lights.map((l) => l.params[1])).toEqual([distance, distance, distance])
+    }
+  })
+
   it('disables relighting when toggled off, strength is zero, or there is no illumination change', () => {
     const lamp = newPointLight({ x: 300, y: 250, depth: 0.6 }, 1.2, 1.8)
     const off = backgroundRelightParams({
@@ -48,8 +62,6 @@ describe('backgroundRelightParams', () => {
       fovDeg: 60,
       size,
       ambient: undefined,
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(off.enabled).toBe(false)
@@ -60,8 +72,6 @@ describe('backgroundRelightParams', () => {
       fovDeg: 60,
       size,
       ambient: undefined,
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(noLight.enabled).toBe(false)
@@ -73,8 +83,6 @@ describe('backgroundRelightParams', () => {
       fovDeg: 60,
       size,
       ambient: undefined,
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(zeroStrength.enabled).toBe(false)
@@ -90,13 +98,24 @@ describe('backgroundRelightParams', () => {
       size,
       ambient,
       baselineCandidates: [sunCandidate],
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
 
     expect(params.enabled).toBe(false)
     expect(params.lights[0].deltaWeight).toBe(0)
+    expect(params.shadowLightIndices).toEqual([-1, -1, -1])
+  })
+
+  it('锁定直射方向和颜色时仍响应天光变化', () => {
+    const analyzed = lightsFromCandidates([sunCandidate], size)
+    const params = backgroundRelightParams({
+      backgroundRelight: { enabled: true, mode: 'replace', strength: 1, shadow: 1, specular: 0.3 },
+      lighting: { ...DEFAULT_LIGHTING, lights: analyzed, ambient: 1 },
+      fovDeg: 55, size, ambient: makeAmbient(0.5), baselineCandidates: [sunCandidate], depthScale: PSEUDO_SCALE,
+      daylight: { direction: sunCandidate.direction, up: [0, 1, 0], dusk: 0.9, overcast: 0, outdoor: 1, skyScale: [0.4, 0.5, 0.7] },
+    })
+    expect(params.enabled).toBe(true)
+    expect(params.ambient[0]).toBeCloseTo(0.2)
     expect(params.shadowLightIndices).toEqual([-1, -1, -1])
   })
 
@@ -112,8 +131,6 @@ describe('backgroundRelightParams', () => {
       size,
       ambient,
       baselineCandidates: [sunCandidate],
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(dimmed.enabled).toBe(true)
@@ -131,8 +148,6 @@ describe('backgroundRelightParams', () => {
       size,
       ambient,
       baselineCandidates: [sunCandidate],
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(rotated.enabled).toBe(true)
@@ -147,8 +162,6 @@ describe('backgroundRelightParams', () => {
       size,
       ambient,
       baselineCandidates: [sunCandidate],
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(disabled.enabled).toBe(true)
@@ -171,8 +184,6 @@ describe('backgroundRelightParams', () => {
       size,
       ambient,
       baselineCandidates: [sunCandidate],
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(onlyTweaked.enabled).toBe(false)
@@ -186,8 +197,6 @@ describe('backgroundRelightParams', () => {
       size,
       ambient,
       baselineCandidates: [sunCandidate],
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(withNew.enabled).toBe(true)
@@ -214,8 +223,6 @@ describe('backgroundRelightParams', () => {
       size,
       ambient,
       baselineCandidates: [sunCandidate],
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     const ch = fusionParams({
@@ -252,8 +259,6 @@ describe('backgroundRelightParams', () => {
       fovDeg: 55,
       size,
       ambient: makeAmbient(0.4),
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(rimOnly.enabled).toBe(false)
@@ -267,8 +272,6 @@ describe('backgroundRelightParams', () => {
       fovDeg: 55,
       size,
       ambient: makeAmbient(0.4),
-      center,
-      depth: 0.5,
       depthScale: PSEUDO_SCALE,
     })
     expect(mixed.enabled).toBe(true)

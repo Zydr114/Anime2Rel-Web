@@ -69,7 +69,7 @@ export interface DocState {
 export function createInitialDoc(): DocState {
   return {
     formatVersion: 4,
-    automation: { placement: false, heightMeters: null, localLight: false, receiveShadow: false },
+    automation: { placement: false, heightMeters: null, localLight: true, receiveShadow: true },
     background: null,
     character: null,
     scene: { ...DEFAULT_SCENE },
@@ -84,6 +84,7 @@ export function createInitialDoc(): DocState {
       edge: { ...DEFAULT_FUSION.edge },
       shadow: { ...DEFAULT_FUSION.shadow },
       grounding: { ...DEFAULT_FUSION.grounding },
+      influence: { ...DEFAULT_FUSION.influence },
       backgroundRelight: { ...DEFAULT_FUSION.backgroundRelight },
       depthMeters: null,
       autoDepthScale: true,
@@ -130,7 +131,7 @@ export const initialDoc: DocState = createInitialDoc()
 const MAX_HISTORY = 80
 
 interface AppStore {
-  /** 是否已通过起始页进入工作台（需要背景与立绘均已就绪） */
+  /** 是否已通过起始页进入工作台。立绘可以稍后再导入。 */
   started: boolean
   doc: DocState
   past: DocState[]
@@ -209,8 +210,7 @@ export const useApp = create<AppStore>((set, get) => ({
   gestureBase: null,
 
   start: () => {
-    const { background, character } = get().doc
-    if (!background || !character) return false
+    if (!get().doc.background) return false
     set({ started: true })
     return true
   },
@@ -223,7 +223,7 @@ export const useApp = create<AppStore>((set, get) => ({
       past: [],
       future: [],
       gestureBase: null,
-      started: enterWorkbench && !!doc.background && !!doc.character,
+      started: enterWorkbench && !!doc.background,
     }),
 
   beginGesture: () => set((s) => (s.gestureBase === null ? { gestureBase: s.doc } : {})),
@@ -263,7 +263,7 @@ export const useApp = create<AppStore>((set, get) => ({
         scene: { ...DEFAULT_SCENE },
         fusion: { ...s.doc.fusion, depthMeters: null },
         focus: { ...s.doc.focus, target: null },
-        lighting: { ...s.doc.lighting, analyzedFor: null },
+        lighting: { ...s.doc.lighting, samples: undefined, analyzedFor: null },
       }
       return commitDoc(s, next, s.started)
     }),
@@ -325,7 +325,11 @@ export const useApp = create<AppStore>((set, get) => ({
           ...s.doc,
           lighting: {
             ...s.doc.lighting,
-            lights: s.doc.lighting.lights.map((l) => (l.id === id ? ({ ...l, ...patch } as Light) : l)),
+            lights: s.doc.lighting.lights.map((l) => {
+              if (l.id !== id) return l
+              const override = l.type === 'directional' && l.origin && patch.color ? { manualColor: true } : {}
+              return { ...l, ...override, ...patch } as Light
+            }),
           },
         },
         record,
@@ -362,7 +366,7 @@ export const useApp = create<AppStore>((set, get) => ({
         s,
         {
           ...s.doc,
-          automation: { ...s.doc.automation, localLight: false, receiveShadow: false },
+          automation: { ...s.doc.automation, localLight: true, receiveShadow: true },
           fusion: {
             colorMatch: { ...DEFAULT_FUSION.colorMatch },
             relight: { ...DEFAULT_FUSION.relight },
@@ -370,6 +374,7 @@ export const useApp = create<AppStore>((set, get) => ({
             edge: { ...DEFAULT_FUSION.edge },
             shadow: { ...DEFAULT_FUSION.shadow },
             grounding: { ...DEFAULT_FUSION.grounding },
+            influence: { ...DEFAULT_FUSION.influence },
             backgroundRelight: { ...DEFAULT_FUSION.backgroundRelight },
             depthMeters: s.doc.fusion.depthMeters,
             autoDepthScale: s.doc.fusion.autoDepthScale,

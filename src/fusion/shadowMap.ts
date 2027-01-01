@@ -73,6 +73,33 @@ export function occupancyCorners(rect: [number, number, number, number], size: S
   return out
 }
 
+/**
+ * 俯拍时，同一根立柱顶部比脚底更靠近相机。把立绘投影体的前后截面绕脚点立起，
+ * 各点只沿相机射线移动，画面的轮廓不变。起伏为零时，基准面的光轴深度满足
+ * z = planeZ - tilt · (up·P - floor)。取 tilt = up.z 时，截面正好包含竖直方向。
+ */
+export function uprightCorners(corners: readonly Vec3[], up: Vec3, floor: number, planeZ: number) {
+  // 大幅裁切或接近垂直俯拍时，有的视线与截面几乎平行。所有角共用一个斜率，
+  // 保证求交分母至少为 0.1，且深度变化不超过三分之二。逐点限幅会在影子中制造折角。
+  let divisor = 1
+  for (const p of corners) {
+    const d = -p[2], y = dot(up, p)
+    const a = up[2] * y / d
+    const b = up[2] * (y * planeZ / d - floor) / d
+    // 相对深度变化为 -b / (divisor + a)。
+    divisor = Math.max(divisor, -a / 0.9, 1.5 * Math.abs(b) - a)
+  }
+  const tilt = up[2] / divisor
+  const points = corners.map((p): Vec3 => {
+    const d = -p[2]
+    // 截面只决定立绘基准平面，模型的米制起伏沿同一射线前后移动。
+    const depth = (planeZ + tilt * floor) / (1 + tilt * dot(up, p) / d)
+    const k = 1 + (depth - planeZ) / d
+    return [p[0] * k, p[1] * k, p[2] * k]
+  })
+  return { tilt, points }
+}
+
 /** 占据体积的角再加上它们水平向后（与地面平行、背离相机）移动 body 后的位置：身体从正面水平向后延伸 */
 export function extrudeCorners(corners: readonly Vec3[], up: Vec3, body: number): Vec3[] {
   const back = corners.map((c) => {
@@ -114,9 +141,10 @@ function toLight(f: Frame, x: Vec3): Vec3 {
  * 主光源的阴影贴图参数。
  * @param light 投影模式与光源位置/方向（聚光灯可附带锥轴 direction 与外锥角 outerAngle）
  * @param corners 占据体积的角（occupancyCorners）
+ * @param penumbra 角半影宽度，柔光时扩大贴图边界，给光照锥留出透明边距。
  * @returns 光源位于占据体积旁边或之中时为 null
  */
-export function shadowMapParams(light: ShadowMapLightInput, corners: readonly Vec3[]): ShadowMapParams | null {
+export function shadowMapParams(light: ShadowMapLightInput, corners: readonly Vec3[], penumbra = 0): ShadowMapParams | null {
   let frame: Frame
   if (light.projection === 'perspective') {
     const center = corners.reduce<Vec3>(
@@ -158,7 +186,7 @@ export function shadowMapParams(light: ShadowMapLightInput, corners: readonly Ve
   const [a0, aSpan] = span(0)
   const [b0, bSpan] = span(1)
   // 正交投影下贴图是正方形的纹素才不会拉伸：短的一边放大到与长的一边相同
-  const side = Math.max(aSpan, bSpan)
+  const side = Math.max(aSpan, bSpan) * (1 + Math.min(0.72, Math.max(0, penumbra - 0.025) * 3))
   const boxMin = [0, 1, 2].map((k) => Math.min(...corners.map((c) => c[k]))) as Vec3
   const boxMax = [0, 1, 2].map((k) => Math.max(...corners.map((c) => c[k]))) as Vec3
   return { ...frame, rect: [a0 - (side - aSpan) / 2, b0 - (side - bSpan) / 2, side, side], range: span(2), boxMin, boxMax }

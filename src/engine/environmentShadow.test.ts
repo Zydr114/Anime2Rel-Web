@@ -23,7 +23,6 @@ const scene: ReceiverInput = {
   texture: { width: 600, height: 1200 },
   maxEdge: 1024,
   dragging: false,
-  webgl: false,
 }
 
 describe('实景投影遮罩', () => {
@@ -47,17 +46,25 @@ describe('实景投影遮罩', () => {
 
   it('保持立绘纵横比，交互期降档，限制显存、射程和步数', () => {
     const still = environmentShadowPlan(scene)!
-    const lightweight = environmentShadowPlan({ ...scene, webgl: true })!
     const moving = environmentShadowPlan({ ...scene, dragging: true })!
     expect(still.size).toEqual({ width: 160, height: 320 })
-    expect(lightweight.size.height).toBe(256)
     expect(moving.size.height).toBe(128)
-    expect(moving.steps).toBeLessThan(lightweight.steps)
-    expect(lightweight.steps).toBeLessThan(still.steps)
+    expect(moving.steps).toBe(12)
+    expect(still.steps).toBe(24)
     expect(still.thickness).toBeLessThan(still.reach)
     expect(still.reach).toBeLessThan(scene.plane.depth)
     expect(environmentShadowPlan({ ...scene, maxEdge: 80 })?.size.height).toBe(80)
     expect(environmentShadowPlan({ ...scene, heightPx: 0 })).toBeNull()
+  })
+
+  it('受影遮罩对齐到实际读取的 mip，支持横竖画幅和窄长立绘', () => {
+    const portrait = { ...scene, texture: { width: 1024, height: 1536 } }
+    const landscape = { ...scene, texture: { width: 1536, height: 1024 } }
+    expect(environmentShadowPlan(portrait)?.size).toEqual({ width: 216, height: 320 })
+    expect(environmentShadowPlan({ ...portrait, dragging: true })?.size).toEqual({ width: 84, height: 128 })
+    expect(environmentShadowPlan(landscape)?.size).toEqual({ width: 320, height: 216 })
+    expect(environmentShadowPlan({ ...portrait, maxEdge: 253 })?.size).toEqual({ width: 168, height: 248 })
+    expect(environmentShadowPlan({ ...portrait, texture: { width: 1, height: 600 } })?.size.width).toBe(1)
   })
 
   it('分块、镜像、亮度变化复用一张贴图，光向、深度、笔刷、交互质量变化触发重绘', () => {

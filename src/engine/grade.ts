@@ -7,7 +7,7 @@
  * 三级依次渲染，共用 tone，各用一张 coef。分块导出时 coef 取自预览分辨率的整幅渲染，tone 逐块渲染（锐化使用）。
  */
 import * as THREE from 'three/webgpu'
-import { abs, atan, cos, dot, exp2, float, floor, length, log2, max, mix, screenUV, select, sin, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl'
+import { abs, atan, cos, dot, exp2, float, Fn, floor, length, log2, max, mix, screenUV, select, sin, smoothstep, texture, uniform, vec2, vec3, vec4 } from 'three/tsl'
 import { toHalf } from '@/algo/half'
 import {
   BLACK_STOPS,
@@ -248,7 +248,11 @@ export const unpremultiply = (c: Vec4Node): Vec3Node => c.rgb.div(max(c.a, 1e-4)
 
 /** 背景层：原图（或重光照后的背景）→ 调整后的线性背景；alpha 存背景的归一化逆深度（合成 pass 中尘埃的遮挡用） */
 export function createBackgroundAdjustPass(u: AdjustUniforms, lt: LocalTone, background: Vec3Node, depth: FloatNode) {
-  return material(vec4(adjustColor(u, lt, background), depth))
+  // 让重光照在调色的多个条件分支前只求值一次，避免重复展开追踪循环。
+  return material(Fn(() => {
+    const lit = background.toVar()
+    return vec4(adjustColor(u, lt, lit), depth)
+  })())
 }
 
 /** 立绘层：融合后的立绘（预乘 alpha）→ 调整后的立绘；after 在调整之后处理预乘的颜色（加雾） */

@@ -4,7 +4,7 @@ import type { DepthResult } from '@/depth/protocol'
 import { waterActive } from '@/focus/model'
 import { sampleDepthMedian } from '@/lighting/sampling'
 import { metersToInverseDepth, resolveCharacterMeters } from '@/spatial/character'
-import { depthScaleFor } from '@/spatial/depthScale'
+import { depthScaleFor, isMetricDepth } from '@/spatial/depthScale'
 import type { DocState } from '@/state/store'
 import type { CharacterInfo } from './protocol'
 import { unwarpPoint, warpPoint } from './warp'
@@ -52,16 +52,18 @@ export function characterHeight(doc: DocState, bbox: CharacterInfo['bbox'] = FUL
   return (bbox.y1 - bbox.y0) * (doc.character?.height ?? 0) * doc.charTransform.scale
 }
 
-export function groundUV(doc: DocState, bbox: CharacterInfo['bbox'] = FULL_BOX): { u: number; v: number } {
-  const g = doc.fusion.ground ?? (doc.automation?.placement && !waterActive(doc.focus) ? bbox.anchor : undefined)
+/** 米制场景即使关闭自动吸附，深度、定位器和投影也要落在同一只脚上。手动接地点总是优先。 */
+export function groundUV(doc: DocState, bbox: CharacterInfo['bbox'] = FULL_BOX, depth?: DepthResult): { u: number; v: number } {
+  const useFoot = (doc.automation?.placement || isMetricDepth(depth)) && !waterActive(doc.focus)
+  const g = doc.fusion.ground ?? (useFoot ? bbox.anchor : undefined)
   if (!g) return { u: (bbox.x0 + bbox.x1) / 2, v: bbox.y1 }
   const p = warpPoint(doc.charWarp, { x: g.u, y: g.v })
   return { u: p.x, v: p.y }
 }
 
-export function characterGround(doc: DocState, size: Size, bbox: CharacterInfo['bbox'] = FULL_BOX): Point {
+export function characterGround(doc: DocState, size: Size, bbox: CharacterInfo['bbox'] = FULL_BOX, depth?: DepthResult): Point {
   if (!doc.character) return { x: size.width / 2, y: size.height / 2 }
-  const { u, v } = groundUV(doc, bbox)
+  const { u, v } = groundUV(doc, bbox, depth)
   return layerUVToDoc(doc, { x: u, y: v })
 }
 
@@ -69,7 +71,7 @@ export function characterGround(doc: DocState, size: Size, bbox: CharacterInfo['
 export function characterMeters(doc: DocState, depth: DepthResult | undefined, bbox?: CharacterInfo['bbox']): number {
   const bg = doc.background
   if (!bg) return 1.5
-  return resolveCharacterMeters(doc.fusion.depthMeters, depth, characterGround(doc, bg, bbox), bg, doc.scene.scaleFactor)
+  return resolveCharacterMeters(doc.fusion.depthMeters, depth, characterGround(doc, bg, bbox, depth), bg, doc.scene.scaleFactor)
 }
 
 /** 立绘所在的归一化逆深度（供 GPU 管线使用）：手动模式由物理米换算，自动模式取接地点附近背景深度的中位数 */
@@ -78,5 +80,5 @@ export function characterDepth(doc: DocState, depth: DepthResult | undefined, bb
   if (doc.fusion.depthMeters !== null) return metersToInverseDepth(doc.fusion.depthMeters, scale)
   const bg = doc.background
   if (!bg) return 0.5
-  return sampleDepthMedian(depth, characterGround(doc, bg, bbox), bg)
+  return sampleDepthMedian(depth, characterGround(doc, bg, bbox, depth), bg)
 }

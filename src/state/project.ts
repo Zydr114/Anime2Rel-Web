@@ -3,6 +3,7 @@
  * - 保存为 v4，可读取 v2 和 v3 工程并保留其原始外观；
  * - 完整持久化场景标定、立绘变换/变形、光源（含物理半径）、融合（含背景重光照模式）、景深/遮挡、大气、三级调色、创意色轮/LUT/混色层与后期参数。
  */
+import { ESTIMATORS, type Estimator } from '@/analysis/protocol'
 import type { RegisteredLut } from '@/grade/luts'
 import {
   BLEND_MODES,
@@ -419,7 +420,8 @@ export function conformLightsWithWarnings(raw: unknown): ConformLightsResult {
     const originRaw = isObj(l.origin) && Array.isArray(l.origin.sources) ? l.origin : null
     const origin: LightOrigin | null = originRaw
       ? {
-          sources: (originRaw.sources as unknown[]).filter((s): s is 'A' | 'B' | 'C' | 'D' => s === 'A' || s === 'B' || s === 'C' || s === 'D'),
+          ...(typeof originRaw.primary === 'boolean' && l.type === 'directional' ? { primary: originRaw.primary } : {}),
+          sources: (originRaw.sources as unknown[]).filter((s): s is Estimator => ESTIMATORS.includes(s as Estimator)),
           confidence: num(originRaw.confidence, 0.5, 0, 1),
         }
       : null
@@ -430,6 +432,8 @@ export function conformLightsWithWarnings(raw: unknown): ConformLightsResult {
         lights.push({
           ...base,
           type: 'directional',
+          ...(l.manualColor === true ? { manualColor: true } : {}),
+          ...(l.solar === true ? { solar: true } : {}),
           direction: conformUnitVec3(l.direction, [-0.45, 0.64, 0.62]),
         })
         break
@@ -516,8 +520,14 @@ export function conformProject(
   const nm = isObj(fu.normals) ? fu.normals : {}
   const ed = isObj(fu.edge) ? fu.edge : {}
   const sh = isObj(fu.shadow) ? fu.shadow : {}
+  // 没有新交互字段的工程，缺失的阴影设置也按保存时的缺省值补齐。
+  const shadowDefaults = isObj(fu.influence) ? d.fusion.shadow : {
+    contact: 0.5, cast: 0.6, castSoftness: 0.3, mode: 'plane' as const, bodyDepth: 0.15,
+  }
   const gr = isObj(fu.grounding) ? fu.grounding : {}
+  const influence = isObj(fu.influence) ? fu.influence : {}
   const br = isObj(fu.backgroundRelight) ? fu.backgroundRelight : {}
+  const bgDefaults = 'recovery' in br ? d.fusion.backgroundRelight : { strength: 0.6, shadow: 0.45, specular: 0.2 }
 
   const dof = isObj(fo.dof) ? fo.dof : {}
   const occ = isObj(fo.occlusion) ? fo.occlusion : {}
@@ -564,6 +574,9 @@ export function conformProject(
     charWarp: conformWarp(raw.charWarp),
     charDepthEdit: refs.character ? conformDepthEdit(raw.charDepthEdit) : EMPTY_DEPTH_EDIT,
     lighting: {
+      samples: Array.isArray(li.samples) && li.samples.length === 2 && li.samples.every((p) =>
+        isObj(p) && typeof p.x === 'number' && typeof p.y === 'number' && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)
+        ? [{ x: li.samples[0].x, y: li.samples[0].y }, { x: li.samples[1].x, y: li.samples[1].y }] : undefined,
       lights: lightsResult.lights,
       ambient: num(li.ambient, d.lighting.ambient, 0, 5),
       // 若工程已有保存的光源，关联到当前背景 ID，避免打开后立即被自动分析覆盖
@@ -579,7 +592,9 @@ export function conformProject(
       },
       relight: {
         style: oneOf(rl.style, RELIGHT_STYLES, d.fusion.relight.style),
-        strength: num(rl.strength, d.fusion.relight.strength, 0, 1),
+        sceneExposure: bool(rl.sceneExposure, false),
+        surfaceLight: num(rl.surfaceLight, 0, 0, 1),
+        strength: num(rl.strength, 'sceneExposure' in rl ? d.fusion.relight.strength : 0.6, 0, 1),
         celThreshold: num(rl.celThreshold, d.fusion.relight.celThreshold, -1, 1),
         celSoftness: num(rl.celSoftness, d.fusion.relight.celSoftness, 0.01, 1),
         rim: num(rl.rim, d.fusion.relight.rim, 0, 3),
@@ -600,14 +615,14 @@ export function conformProject(
         shrink: num(ed.shrink, d.fusion.edge.shrink, 0, 10),
       },
       shadow: {
-        contact: num(sh.contact, d.fusion.shadow.contact, 0, 1),
+        contact: num(sh.contact, shadowDefaults.contact, 0, 1),
         contactSize: num(sh.contactSize, d.fusion.shadow.contactSize, 0.2, 3),
         contactSoftness: num(sh.contactSoftness, d.fusion.shadow.contactSoftness, 0, 1),
-        cast: num(sh.cast, d.fusion.shadow.cast, 0, 1),
-        castSoftness: num(sh.castSoftness, d.fusion.shadow.castSoftness, 0, 1),
-        mode: oneOf(sh.mode, SHADOW_MODES, d.fusion.shadow.mode),
+        cast: num(sh.cast, shadowDefaults.cast, 0, 1),
+        castSoftness: num(sh.castSoftness, shadowDefaults.castSoftness, 0, 1),
+        mode: oneOf(sh.mode, SHADOW_MODES, shadowDefaults.mode),
         self: num(sh.self, d.fusion.shadow.self, 0, 1),
-        bodyDepth: num(sh.bodyDepth, d.fusion.shadow.bodyDepth, 0.02, 0.6),
+        bodyDepth: num(sh.bodyDepth, shadowDefaults.bodyDepth, 0.02, 0.6),
       },
       grounding: {
         occlusion: num(gr.occlusion, d.fusion.grounding.occlusion, 0, 1),
@@ -615,12 +630,24 @@ export function conformProject(
         bounce: num(gr.bounce, d.fusion.grounding.bounce, 0, 1),
         bounceRange: num(gr.bounceRange, d.fusion.grounding.bounceRange, 0.05, 1),
       },
+      // 缺少这一节的旧工程沿用原有投影与接触阴影，不自动叠加二次光照。
+      influence: {
+        occlusion: num(influence.occlusion, 0, 0, 1),
+        bounce: num(influence.bounce, 0, 0, 1),
+        reflection: num(influence.reflection, 0, 0, 1),
+        roughness: num(influence.roughness, d.fusion.influence.roughness, 0, 1),
+        hideCharacter: bool(influence.hideCharacter, false),
+      },
       backgroundRelight: {
         enabled: bool(br.enabled, d.fusion.backgroundRelight.enabled),
         mode: oneOf(br.mode, BACKGROUND_RELIGHT_MODES, d.fusion.backgroundRelight.mode),
-        strength: num(br.strength, d.fusion.backgroundRelight.strength, 0, 1),
-        shadow: num(br.shadow, d.fusion.backgroundRelight.shadow, 0, 1),
-        specular: num(br.specular, d.fusion.backgroundRelight.specular, 0, 1),
+        recovery: num(br.recovery, 0, 0, 1),
+        daylight: num(br.daylight, 0, 0, 1),
+        parallax: num(br.parallax, 0, 0, 2),
+        puddles: bool(br.puddles, false),
+        strength: num(br.strength, bgDefaults.strength, 0, 1),
+        shadow: num(br.shadow, bgDefaults.shadow, 0, 1),
+        specular: num(br.specular, bgDefaults.specular, 0, 1),
       },
       depthMeters: typeof fu.depthMeters === 'number' && Number.isFinite(fu.depthMeters) ? clamp(fu.depthMeters, 0.2, 80) : null,
       autoDepthScale: bool(fu.autoDepthScale, d.fusion.autoDepthScale),

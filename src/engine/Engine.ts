@@ -17,7 +17,17 @@ import {
   TILE,
 } from './dof'
 import { applyBackgroundRelightParams, backgroundRelightKey, createBackgroundRelightNode } from './bgRelight'
+import type { SunField } from '@/analysis/sunField'
+import type { Puddles } from '@/analysis/puddles'
+import type { SceneTransport } from '@/analysis/transport'
+import { applyMotion } from './sunMotion'
+import { createSunField } from './sunField'
+import { createSurfacePass, SURFACE_GRID } from './surfaceLight'
+import { createCharacterMips } from './characterMips'
 import { createEnvironmentShadow } from './environmentShadow'
+import { castSceneWeight, sceneLights } from './lightAtlas'
+import { createSunMap } from './sunMap'
+import { environmentShadowPlan } from '@/fusion/environmentShadow'
 import { applyFinishParams, createFinishPass, createFinishUniforms, disposeFinish, setFinishLut } from './finish'
 import { applyFusionParams, applyGroundingParams } from './fusion'
 import { applyMaskParams, createMaskPass, createMaskUniforms } from './masks'
@@ -66,6 +76,7 @@ import { OCCLUSION_MODES } from '@/focus/model'
 import type { FocusParams } from '@/focus/params'
 import type { BackgroundRelightParams } from '@/fusion/bgRelight'
 import type { FusionParams } from '@/fusion/params'
+import { radianceFrame, radianceTransform } from '@/fusion/influence'
 import { distortionReach } from '@/grade/distortion'
 import { GRADE_LEVELS, type GradeLevel } from '@/grade/model'
 import { getLut } from '@/grade/luts'
@@ -80,7 +91,7 @@ import type { RegionMask } from '@/focus/regions'
 import { decodeOriginal } from '@/io/decode'
 import type { BallPreview } from '@/lighting/preview'
 import { DEFAULT_DEPTH_COLORMAP, fillColormapData, type DepthColormapId } from '@/spatial/depthColormap'
-import { depthScaleFor } from '@/spatial/depthScale'
+import { clampScaleFactor, depthScaleFor } from '@/spatial/depthScale'
 import { getAsset, type AssetRef } from '@/state/assets'
 import type { DebugView } from '@/state/depth'
 import type { DocState } from '@/state/store'
@@ -166,7 +177,7 @@ function depthTextures(result: DepthResult): DepthTextures {
   const { width, height } = result.guideSize
   return {
     coef: dataTexture(result.coefHalf, width, height, THREE.HalfFloatType),
-    aux: dataTexture(result.auxHalf, width, height, THREE.HalfFloatType),
+    aux: dataTexture(result.auxHalf, width, height, THREE.HalfFloatType, result.kind === 'background'),
     normal: dataTexture(result.normal, width, height, THREE.UnsignedByteType),
   }
 }
@@ -397,9 +408,13 @@ export class Engine {
   private editRaster: DepthEditRaster | null = null
   private readonly editPlaceholder = dataTexture(new Uint16Array(4), 1, 1, THREE.HalfFloatType)
   private readonly charRT = linearTarget(1, 1, true)
+  private readonly charMips = createCharacterMips(this.charRT)
   /** 立绘纹理节点：预处理后的立绘，或变形后的立绘 */
   private readonly characterNode: THREE.TextureNode
   private readonly shadowCharacter: THREE.TextureNode
+  /** 角色局部 UV 中、受光后的预乘辐亮度。AO 或投影单独启用时不分配。 */
+  private readonly radianceRT = linearTarget(1, 1, true)
+  private readonly surfaceRT = linearTarget(SURFACE_GRID.width, SURFACE_GRID.height)
   private readonly warpPass = createWarpPass(WARP_SEGMENTS, this.placeholder)
   private readonly warpTargets = warpTargets()
   private warp: CharWarp = IDENTITY_WARP
@@ -427,6 +442,8 @@ export class Engine {
   /** 立绘纹理或深度变化时加 1，阴影贴图需要重新生成 */
   private shadowMapVersion = 0
   private readonly environmentShadow
+  private readonly sunMap = createSunMap()
+  private postField: SunField | undefined
   private readonly atmosphere = createAtmosphereUniforms(this.placement.uniforms.docSize)
   private readonly adjust = Object.fromEntries(GRADE_LEVELS.map((level) => [level, createAdjustUniforms()])) as Record<GradeLevel, AdjustUniforms>
   private readonly local = createLocalUniforms()
@@ -436,6 +453,7 @@ export class Engine {
   private readonly postPasses
   private readonly charPrep
   private readonly bgRelight
+  private readonly sunlight = createSunField()
   private readonly character
   /** 预览时叠加在合成结果上的调试视图和灰球 */
   private readonly debugView
@@ -444,6 +462,7 @@ export class Engine {
   private readonly quads: Record<
     | 'charPrep'
     | 'backgroundAdjust'
+    | 'surface'
     | 'prep'
     | 'tiles'
     | 'backgroundDof'
@@ -532,6 +551,9 @@ export class Engine {
     const characterFogDepth = characterDepthNode(dof, this.depthNodes.character.depth, this.depthNodes.uniforms.hasCharDepth)
     const lt = (level: GradeLevel): LocalTone => ({ ...this.local, uv: this.tile.uv, tone: nodes.tone, coef: nodes[COEF[level]] })
     this.bgRelight = createBackgroundRelightNode({
+      sunMap: this.sunMap.sampling,
+      sunlight: this.sunlight,
+      photo: { texture: this.backgroundNode, tile: this.tile, size: placement.uniforms.docSize },
       color: this.backgroundNode.rgb,
       p: placement.p,
       pixel: this.tile.pixel,
@@ -543,13 +565,15 @@ export class Engine {
       normal: this.depthNodes.background.normal,
       hasBgDepth: this.depthNodes.uniforms.hasBgDepth,
     })
-    this.environmentShadow = createEnvironmentShadow(placement, this.depthNodes, this.shadowCharacter, dof)
+    this.environmentShadow = createEnvironmentShadow(placement, this.depthNodes, this.shadowCharacter, dof, this.sunMap.sampling)
     // 立绘 Light Wrap 从重光照与背景层调整后的 layers.background 采样，避免背景换光/变暗后立绘边缘漏出原图亮边
     this.character = createCharacterPass(placement, characterNode, nodes.background, this.normalPlaceholder, this.rimPlaceholder, {
       uniforms: this.shadowMap,
       map: this.shadowMapNode,
       relief: this.depthNodes.character.depth,
-    }, this.environmentShadow.receive)
+    }, this.environmentShadow.receive, {
+      field: this.sunlight, aux: this.depthNodes.textures.background.aux, surface: texture(this.surfaceRT.texture),
+    })
     this.debugView = createDisplayPass({ placement, depth: this.depthNodes, background: this.backgroundNode, colormap: this.colormap, layers: nodes, dof })
     this.present = createPresentPass(this.docRT.texture)
     this.encode = createEncodePass(this.placeholder, this.tile)
@@ -568,6 +592,7 @@ export class Engine {
       charPrep: quad(this.charPrep.material),
       // 背景层调整只改背景本身：立绘的融合和深度仍按原图计算；背景同步重光照在背景层调整前执行，自动带入雾、景深与前景遮挡
       backgroundAdjust: quad(createBackgroundAdjustPass(this.adjust.background, lt('background'), this.bgRelight.color, this.depthNodes.background.depth)),
+      surface: quad(createSurfacePass(this.character.fusion.surface, placement.uniforms.docSize, nodes.background, this.depthNodes.textures.background)),
       prep: quad(
         createPrepPass(
           dof,
@@ -601,8 +626,18 @@ export class Engine {
           this.shadow,
           placement,
           this.shadowCharacter,
-          { depth: this.depthNodes.textures.background.aux.r, sky: this.depthNodes.background.sky, normal: this.depthNodes.textures.background.normal.rgb },
+          {
+            aux: this.depthNodes.textures.background.aux, sky: this.depthNodes.background.sky, normal: this.depthNodes.background.normal,
+            color: nodes.background, photo: this.backgroundNode,
+            puddle: this.sunlight.puddle(this.tile.uv, this.backgroundNode.rgb),
+            hasPuddles: this.sunlight.hasPuddles,
+          },
           { uniforms: this.shadowMap, texture: this.shadowMapNode },
+          texture(this.radianceRT.texture),
+          (fallback, point) => this.sunlight.shadowTint(
+            this.tile.uv, fallback, point, placement.uniforms.docSize, this.depthNodes.textures.background.aux,
+          ),
+          this.sunMap.sampling,
         ),
       ),
       composite: quad(createCompositePass({ placement, layers: nodes, dof, shadow: this.shadow, atmosphere })),
@@ -670,7 +705,7 @@ export class Engine {
   setInteracting(active: boolean): void {
     if (this.interacting === active) return
     this.interacting = active
-    if (this.doc?.automation?.receiveShadow) {
+    if (this.doc?.automation?.receiveShadow || this.shadowParams?.influence || this.shadowParams?.map) {
       this.docDirty = true
       this.schedule()
     }
@@ -746,6 +781,8 @@ export class Engine {
     this.depth[layer] = result && textures ? { result, textures } : null
     const u = this.depthNodes.uniforms
     if (layer === 'background') {
+      // 清空文档后可能不再渲染下一帧，在这里释放上一张照片的代理网格和深度引用。
+      this.sunMap.clear()
       const nodes = this.depthNodes.textures.background
       const src = textures ?? this.depthPlaceholder.background
       nodes.coef.value = src.coef
@@ -846,12 +883,22 @@ export class Engine {
     this.syncDisplay()
   }
 
+  setSunField(field: SunField | undefined, transport?: SceneTransport, puddles?: Puddles): void {
+    if (!this.sunlight.set(field, transport, puddles)) return
+    this.postField = field?.posts?.length ? field : undefined
+    this.backgroundDirty = true
+    this.docDirty = true
+    this.schedule()
+  }
+
   /** 设置背景实时同步重光照参数；启用或切换状态时标记背景需要重绘。 */
   setBackgroundRelight(params: BackgroundRelightParams | null): void {
+    // 无背景改动时也要更新原光与立绘投影的对应关系。
+    this.bgRelightParams = params
+    applyMotion(this.sunlight.motion, params)
     const key = backgroundRelightKey(params)
     if (this.bgRelightKey === key) return
     this.bgRelightKey = key
-    this.bgRelightParams = params
     this.backgroundDirty = true
     this.syncDisplay()
   }
@@ -878,6 +925,9 @@ export class Engine {
   setShadow(params: ShadowParams | null): void {
     this.shadowParams = params
     if (params) {
+      const bg = this.bgRelightParams
+      this.sunlight.setCaster(params.cast.lightIndex, bg?.sun ?? null, this.doc?.lighting.ambient ?? 1, bg?.recovery ?? 0)
+      this.sunMap.sampling.cast.value.set(...castSceneWeight(bg, this.doc?.lighting.lights ?? [], params.cast.lightIndex))
       applyShadowParams(this.shadow, params)
       applyShadowMapParams(this.shadowMap, params)
     }
@@ -960,7 +1010,7 @@ export class Engine {
       dof: !raw && !!this.focus?.dof,
       occlusion,
       reflection: occlusion && !!this.focus?.occlusion.styles.some((s) => s.mode === water && s.reflection > 0),
-      shadow: !raw && !hideChar && !!this.shadowParams && (this.shadowParams.contact.strength > 0 || this.shadowParams.cast.strength > 0),
+      shadow: !raw && !hideChar && !!this.shadowParams && (this.shadowParams.contact.strength > 0 || this.shadowParams.cast.strength > 0 || !!this.shadowParams.influence),
       shadowMap: !raw && !hideChar && !!this.shadowParams?.map,
       fog: !raw && !!this.atmosphereParams?.fog,
       dust: !raw && !!this.atmosphereParams?.dust,
@@ -983,7 +1033,8 @@ export class Engine {
 
   private syncDisplay(display = this.display): void {
     if (this.syncing) return
-    this.placement.uniforms.hasChar.value = !display.hideCharacter && this.doc?.character && this.charSource ? 1 : 0
+    const hidden = this.doc?.fusion.influence.hideCharacter && !display.showNormals && !display.showMask && !display.relief
+    this.placement.uniforms.hasChar.value = !display.hideCharacter && !hidden && this.doc?.character && this.charSource ? 1 : 0
     const fusion = this.character.fusion
     fusion.enabled.value = this.fusionParams && display.compare !== 'raw' ? 1 : 0
     // 对比直接贴上去的效果时，立绘保留原来的边缘
@@ -1056,6 +1107,7 @@ export class Engine {
     this.charPrep.background.value = this.matte?.background ?? this.mattePlaceholders[1]
     this.renderer.setRenderTarget(this.charRT)
     this.quads.charPrep.render(this.renderer)
+    if (this.capabilities.backend === 'webgl2') this.charMips.render(this.renderer)
     this.renderer.setRenderTarget(null)
     this.warpDirty = true
     this.docDirty = true
@@ -1070,6 +1122,10 @@ export class Engine {
     this.charNormal = map
       ? { map, texture: dataTexture(map.data, map.width, map.height, THREE.UnsignedByteType, true), rim: dataTexture(map.rim, map.width, map.height, THREE.UnsignedByteType, true) }
       : null
+    if (this.capabilities.backend === 'webgl2' && this.charNormal) {
+      this.charMips.render(this.renderer, this.charNormal.texture)
+      this.charMips.render(this.renderer, this.charNormal.rim)
+    }
     this.warpDirty = true
     this.docDirty = true
     this.schedule()
@@ -1267,9 +1323,18 @@ export class Engine {
       pass(this.toneQuads[level], targets.tone)
       if (!tiled) pass(this.quads.toneCoef, targets[COEF[level]])
     }
-    if (effects.shadowMap) this.renderShadowMap(mode, (frame?.outWidth ?? out.width) / this.docSize.width)
+    if (effects.shadowMap) {
+      // 辐亮度图只在整幅代理阶段生成，立绘自身受影也必须使用各块最终读取的高分辨率阴影图。
+      const width = mode === 'proxy' ? this.exportSize()?.width : frame?.outWidth
+      this.renderShadowMap(mode, (width ?? out.width) / this.docSize.width)
+    }
     // 分块共用代理渲染时生成的静止质量遮罩，和各块的裁剪范围、输出比例无关。
-    if (!tiled) this.renderEnvironmentShadow(mode)
+    const transfer = effects.shadow && this.shadowParams?.influence
+    const needRadiance = transfer && (transfer.reflection > 0 || transfer.bounce > 0)
+    if (!tiled) {
+      if (needRadiance || effects.reflection) this.withCharacterSource(() => this.renderEnvironmentShadow(mode))
+      else this.renderEnvironmentShadow(mode)
+    }
     if (background) {
       tone('background')
       pass(this.quads.backgroundAdjust, targets.background)
@@ -1277,10 +1342,16 @@ export class Engine {
       pass(this.quads.tiles, targets.tiles)
       if (effects.dof) pass(this.quads.backgroundDof, targets.backgroundDof)
     }
+    if (!tiled) {
+      // 代理阶段取样完整的已重光照背景。所有分块以及角色反射复用同一组入射方向矩。
+      if (this.fusionParams?.surfaceLight && this.character.fusion.enabled.value) pass(this.quads.surface, this.surfaceRT)
+      if (needRadiance) this.renderRadiance(mode, transfer.reflection > 0)
+      else this.radianceRT.setSize(1, 1)
+    }
     this.character.render(r, targets.character)
     tone('character')
     pass(this.quads.characterAdjust, targets.characterAdjusted)
-    if (effects.reflection) this.renderMirror(targets, effects)
+    if (effects.reflection) this.withCharacterSource(() => this.renderMirror(targets, effects))
     else for (const key of MIRROR_KEYS) if (targets[key].width > 1) targets[key].setSize(1, 1)
     pass(this.quads.characterDepth, targets.characterDepth)
     if (effects.dof) pass(this.quads.characterDof, targets.characterDof)
@@ -1299,30 +1370,80 @@ export class Engine {
     pass(this.quads.display, out)
   }
 
+  /** 隐藏角色只切断相机的直视路径。倒影、间接光及其所需的受影仍读取完整立绘。 */
+  private withCharacterSource(render: () => void): void {
+    const shown = this.placement.uniforms.hasChar
+    const previous = shown.value
+    shown.value = this.doc?.character && this.charSource ? 1 : 0
+    try {
+      render()
+    } finally {
+      shown.value = previous
+    }
+  }
+
+  /** 复用受光着色器，按立绘 UV 重新投影。低频回光只需要小图，清晰反射才需要高分辨率。 */
+  private renderRadiance(mode: RenderMode, glossy: boolean): void {
+    if (!this.docSize || !this.doc || !this.shadowParams) return
+    const pu = this.placement.uniforms
+    const moving = this.interacting && mode === 'preview'
+    const maxEdge = glossy ? (moving ? 480 : 1280) : (moving ? 96 : 192)
+    const size = radianceFrame({ width: pu.charSize.value.x, height: pu.charSize.value.y }, glossy, Math.min(maxEdge, this.textureLimit))
+    const { width, height } = size.target
+    this.radianceRT.setSize(width, height)
+    this.shadow.influence.uvScale.value.set(size.u, size.v)
+    this.shadow.influence.density.value = width / (size.width * pu.charScale.value) * this.shadowParams.focal / this.shadowParams.groundZ
+    const transform = this.tile.uniforms.mirror.value
+    transform.set(...radianceTransform(this.docSize, this.doc.charTransform, size, pu.charOffset.value))
+    const fusion = this.character.fusion
+    const wrap = fusion.lightWrap.value
+    const noise = fusion.noise.value.clone()
+    // 包裹光和相机颗粒属于合成效果，不应该沿二次光路再出现一次。
+    fusion.lightWrap.value = 0
+    fusion.noise.value.setScalar(0)
+    try {
+      this.withCharacterSource(() => this.character.render(this.renderer, this.radianceRT, true))
+    } finally {
+      fusion.lightWrap.value = wrap
+      fusion.noise.value.copy(noise)
+      transform.identity()
+    }
+  }
+
   private renderEnvironmentShadow(mode: RenderMode): void {
     const doc = this.doc
     const depth = this.depth.background?.result
     const fusion = this.fusionParams
+    const background = doc?.background
+    const focus = this.focus
     const visible = this.placement.uniforms.hasChar.value && this.character.fusion.enabled.value && !this.character.fusion.showNormals.value
     const lit = fusion && (fusion.relight > 0 || fusion.rim > 0 || fusion.specular > 0)
-    if (!visible || !doc?.automation?.receiveShadow || !doc.background || !depth?.metricScale || !this.focus || !lit) {
-      this.environmentShadow.render(this.renderer, null)
-      return
-    }
+    const receive = visible && doc?.automation?.receiveShadow && background && depth?.metricScale && focus && lit
+    const bg = this.bgRelight.uniforms.enabled.value ? this.bgRelightParams : null
     const image = this.warpBox ? this.warpTargets.character : this.charRT
-    this.environmentShadow.render(this.renderer, {
+    const input = receive ? {
       transform: doc.charTransform,
-      document: doc.background,
+      document: background,
       plane: fusion.plane,
       lights: fusion.lights,
       scale: depthScaleFor(depth, doc.scene.scaleFactor),
-      heightPx: this.focus.occlusion.height,
+      heightPx: focus.occlusion.height,
       texture: { width: image.width, height: image.height },
       maxEdge: Math.min(this.textureLimit, Math.max(depth.guideSize.width, depth.guideSize.height)),
       dragging: mode === 'preview' && this.interacting,
-      webgl: this.capabilities.backend === 'webgl2',
       version: this.shadowMapVersion,
-    })
+    } : null
+    const plan = input && environmentShadowPlan(input)
+    // 即使画面中没有角色，移动太阳也要让场景自身投影。分块导出复用代理渲染时的整图深度。
+    this.sunMap.render(this.renderer, depth && background ? {
+      ...sceneLights(bg, plan?.light), depth, document: background,
+      postField: this.postField,
+      focal: bg?.focal ?? this.dof.focal.value,
+      scale: depthScaleFor(depth),
+      worldScale: clampScaleFactor(doc.scene.scaleFactor),
+      maxEdge: this.textureLimit,
+    } : null)
+    this.environmentShadow.render(this.renderer, input, plan)
   }
 
   /**
@@ -1334,7 +1455,7 @@ export class Engine {
     const map = this.shadowParams?.map
     if (!map) return
     const extent = this.dof.charHeight.value * scale * 1.25
-    const cap = Math.min(mode === 'preview' ? 1024 : 2048, this.textureLimit)
+    const cap = Math.min(mode === 'preview' ? (this.interacting ? 256 : 1024) : 2048, this.textureLimit)
     const size = Math.min(cap, Math.max(256, 2 ** Math.round(Math.log2(Math.max(extent, 1)))))
     const pu = this.placement.uniforms
     const du = this.depthNodes.uniforms
@@ -1656,9 +1777,14 @@ export class Engine {
     if (this.frame) cancelAnimationFrame(this.frame)
     this.bgTexture?.dispose()
     this.charSource?.dispose()
+    this.charMips.dispose()
     this.charRT.dispose()
+    this.radianceRT.dispose()
+    this.surfaceRT.dispose()
     this.shadowMapRT.dispose()
     this.environmentShadow.dispose()
+    this.sunMap.dispose()
+    this.sunlight.dispose()
     this.scene3d?.dispose()
     for (const rt of Object.values(this.warpTargets)) rt.dispose()
     this.warpPass.dispose()

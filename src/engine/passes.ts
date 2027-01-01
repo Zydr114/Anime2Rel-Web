@@ -149,7 +149,8 @@ export function createDepthNodes(
   const u = { edgeAlign: uniform(1), hasBgDepth: uniform(0), hasCharDepth: uniform(0) }
   const uv = placement.tile.uv
   const bgCoef = texture(placeholder.background.coef, uv)
-  const bgAux = texture(placeholder.background.aux, uv)
+  // 高阶 mip 只用于场景光线追踪。普通深度和天空采样仍取引导分辨率。
+  const bgAux = texture(placeholder.background.aux, uv).level(float(0))
   const bgNormal = texture(placeholder.background.normal, uv)
   const bgDepth = saturate(mix(bgAux.r, dot(bgCoef.rgb, srgbEncode(saturate(background.rgb))).add(bgCoef.a), u.edgeAlign))
 
@@ -188,6 +189,7 @@ export function createCharacterPass(
   rimPlaceholder: THREE.Texture,
   self: FusionNodeInput['self'],
   receive: FusionNodeInput['receive'],
+  receiverMaps: FusionNodeInput['receiverMaps'],
 ) {
   const u = placement.uniforms
   const fusion = createFusionNode({
@@ -205,6 +207,7 @@ export function createCharacterPass(
     charFlip: u.charFlip,
     self,
     receive,
+    receiverMaps,
   })
   // 只栅格化立绘矩形。片元仍按 screenUV 和 inside 求值，导出分块与缩放不改变采样位置。
   const pass = material(fusion.output.mul(placement.inside))
@@ -259,7 +262,7 @@ export interface LayerTextures {
   characterDepth: TextureNode
   characterDof: TextureNode
   occlusion: TextureNode
-  /** 站立阴影：背景的颜色倍率 */
+  /** 含站立阴影、遮蔽、回光和倒影的线性颜色差值，允许负数 */
   shadow: TextureNode
   /** 合成结果 */
   composited: TextureNode
@@ -270,7 +273,7 @@ export interface LayerTextures {
 }
 
 /**
- * 最终合成：模糊背景（乘以站立阴影） → 模糊立绘 → 遮挡层（按区域和遮挡方式混合）→ 水面倒影 → 尘埃 → 遮罩预览。
+ * 最终合成：模糊背景（加上角色影响） → 模糊立绘 → 遮挡层（按区域和遮挡方式混合）→ 水面倒影 → 尘埃 → 遮罩预览。
  * 透明介质与水体按遮挡强度（介质的不透明度）普通覆盖，再在透出的立绘上叠加背景的高频细节；
  * 水体另外在水下部分做折射偏移、在水线处加高光，水线以下盖上立绘的倒影（水下的立绘也在水面之下）。
  * 调试视图和灰球在 createDisplayPass 中叠加，这里的纹理数要留在 WebGPU / WebGL2 每阶段 16 个的下限以内。
@@ -281,13 +284,13 @@ export function createCompositePass(input: { placement: Placement; layers: Layer
   // 阴影随地面一起离焦：按背景的弥散圆选用 mip；有雾时按接地点处的透过率减淡
   const prep = sampleLevel(layers.prep, screenUV)
   const shadowLod = log2(max(abs(prep.a), 1))
-  const shadow = mix(vec3(1), sampleLevel(layers.shadow, screenUV, shadowLod).rgb, input.shadow.enabled.mul(input.atmosphere.contact))
+  const delta = sampleLevel(layers.shadow, screenUV, shadowLod).rgb.mul(input.shadow.enabled.mul(input.atmosphere.contact))
   // 没有景深时直接用预处理后（已加雾）的背景
-  const bg = mix(sampleLevel(layers.backgroundDof, screenUV).rgb, prep.rgb, dof.bypass).mul(shadow)
+  const bg = max(mix(sampleLevel(layers.backgroundDof, screenUV).rgb, prep.rgb, dof.bypass).add(delta), vec3(0))
   const charDepth = sampleLevel(layers.characterDepth, screenUV)
-  // 遮挡层取自背景，同样乘阴影：立绘纹理范围内比立绘近的地面（如脚前的地面）也算遮挡层，不乘的话盖在上面会抹掉那里的阴影
+  // 遮挡层取自背景，预乘 alpha 后也加同一差值，避免脚前的近景地面抹掉角色影响。
   const occlusion = sampleLevel(layers.occlusion, screenUV).mul(dof.occlusion)
-  const occ = vec4(occlusion.rgb.mul(shadow), occlusion.a)
+  const occ = vec4(max(occlusion.rgb.add(delta.mul(occlusion.a)), vec3(0)), occlusion.a)
 
   // 按区域把各遮挡方式的权重和参数累加起来；水体的波纹取水体区域的加权平均
   const styles = occlusionStyles(dof, placement.tile.uv)

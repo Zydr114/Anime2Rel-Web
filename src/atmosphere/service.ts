@@ -100,7 +100,7 @@ export function currentAtmosphereParams(doc: DocState): AtmosphereParams | null 
   let refHeight = 0.8
   if (doc.character) {
     const gz = sceneDepth(characterDepth(doc, depth, bbox), scale)
-    const gw = docToWorld(doc.scene, bg, characterGround(doc, bg, bbox), gz)
+    const gw = docToWorld(doc.scene, bg, characterGround(doc, bg, bbox, depth), gz)
     refHeight = Math.max(0.05, -gw[1])
   }
   const viewInputs = [doc.scene, bg, depth, doc.lighting.lights, Math.round(refHeight * 20)]
@@ -117,7 +117,7 @@ export function currentAtmosphereParams(doc: DocState): AtmosphereParams | null 
   }
   let contact = 1
   if (fog && doc.character) {
-    contact = fogTransmittance(fog, view, characterGround(doc, bg, bbox), characterDepth(doc, depth, bbox), bg)
+    contact = fogTransmittance(fog, view, characterGround(doc, bg, bbox, depth), characterDepth(doc, depth, bbox), bg)
   }
   let dust: DustParams | null = null
   if (dustActive(dustDoc)) {
